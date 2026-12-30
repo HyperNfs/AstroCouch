@@ -27,6 +27,8 @@ obj/%.o: %.c $(wildcard *.h) $(SDK)/include/HDE64.h
 	@mkdir -p obj
 	clang $(CFLAGS) -o $@ $<
 
+obj/astro-novr.o: art/icon.png
+
 obj/crtprx.o: $(SDK)/include/HDE64.h
 	@mkdir -p obj
 	clang $(CFLAGS) -w -o $@ $(SDK)/crt/crtprx.c

@@ -27,6 +27,7 @@ No PSVR. No PS Camera. A smooth camera behind Astro, like in a modern 3D platfor
 | 👾 **Bosses in VR view** | A wider picture that turns back to the boss by itself |
 | 🎮 **Every move on a button** | Swipes, headbutts, leaning and blowing no longer need a headset or a microphone |
 | 🤖 **The controller joins in** | It comes up for new gadgets and rescued bots, then gets out of the way |
+| 🪐 **Menus as you know them** | Title and planets stay in the VR view. The camera goes behind Astro once he jumps into a level |
 
 ## 📦 Install
 
@@ -42,7 +43,7 @@ No PSVR. No PS Camera. A smooth camera behind Astro, like in a modern 3D platfor
    /data/GoldHEN/plugins/astro-novr.prx
    ```
 
-4. Start the game. A message says that `astro-novr` is ready.
+4. Start the game. A message with the logo says **AstroCouch Loaded!**
 
 To play in VR again, delete the second line, or put a `;` in front of it.
 
@@ -58,7 +59,7 @@ To play in VR again, delete the second line, or put a `;` in front of it.
 | **D-pad ↑** | Headbutt where the camera looks. Look up to hit things above you |
 | **D-pad ← →** | Lean to the side |
 | **Touchpad** (press) | Blow, for flowers and dandelions |
-| **L3 + R3** | Switch between the camera behind Astro and the VR view |
+| **L3 + R3** | Switch between the camera behind Astro and the VR view (bosses are always in the VR view) |
 
 ### Gadgets
 
@@ -67,10 +68,11 @@ To play in VR again, delete the second line, or put a `;` in front of it.
 | 💧 Water, 🔫 machine gun | Hold **L2** | **R2** to shoot |
 | 🪝 Hook | Hold **L2** at the ring | **R1** to throw, then hold **L1** to pull. Astro can walk on the rope |
 | ⭐ Shuriken | Hold **L2** | **R1** to throw |
-| 🚀 Catapult, at the end of a level | **Right stick**, at the gold rings | Hold **R2**, let go to launch |
+| 🚀 Catapult, at the end of a level | **Right stick**, at the gold rings | Hold **L1** or **R2** to pull back, let go to launch |
 
 > [!TIP]
-> The signs in the levels still show the moves of the VR version. Use the buttons above instead.
+> The signs in the levels still show the moves of the VR version. Swipe up is **R1**, swipe down is **L1**, and pressing the touchpad to shoot is **R2**.
+> Swiping on the real touchpad works too.
 
 ## 🩹 Problems?
 
@@ -78,7 +80,7 @@ To play in VR again, delete the second line, or put a `;` in front of it.
 |---|---|
 | Still asks for the headset | The plugin isn't loaded. Check the path and `[CUSA12392]` in `plugins.ini`, and that plugins are on in GoldHEN |
 | "failed, see the log" | Your game is probably not 1.04. The mod then changes nothing |
-| Something else | Open an issue, say which level it was, and add `/data/bsmods/astro-novr.log` |
+| Something else | Open an issue, say which level it was, and add `/data/bsmods/astro-novr.log` (your PSN name is left out of it) |
 
 ## 🛠 Build it yourself
 

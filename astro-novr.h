@@ -22,14 +22,23 @@
     X(0xccdf50, camera_picture) /* the silhouette screen: gives the newest picture of the PS Camera, false = none */ \
     X(0x755d70, cart)         /* every frame, a mine cart or boat: moves it along its track */ \
     X(0x5f06f0, controller)   /* every frame in a level: the controller in the picture and the gadget on it */ \
+    X(0xb99720, run_step)     /* does one step of the game's whole run, to its end, and gives the next one */ \
     X(0x46f980, chest)        /* every frame, a gadget chest: the scene when Astro opens it */ \
     X(0xf70480, brightness)   /* sets how much the TV output is brightened, 0.1 to 2; recordings are made before that */ \
     X(0xf7e290, draw_scene)   /* draws a scene, on the TV straight into the picture the TV shows next */
+#define ASTRO_RUN_STEP 0x2460      // in the run: 2 title, 3 and 4 planets, 5 flies to a level, 6 shows it, 7 played, 8 result, 9 back to the planets, 10 and 11 pause
 #define ASTRO_CHEST_STATE 0x20c8   // in a chest: 0 = asleep, 1 wakes up, 2 flies to the player, 3 and 4 wait for the controller, 5 to 9 hold it and give the gadget, 10 let go; 11 to 14: a small chest, 16 = done
 #define ASTRO_CHEST_FROM 0x20d0    // where it was when it woke up, 4 floats
 #define ASTRO_CHEST_TURN 0x20e0    // how it was turned when it began to fly
 #define ASTRO_CHEST_AT 0x70        // in its table: (chest, place)
 #define ASTRO_CHEST_TURNED 0x78    // (chest, turn)
+#define ASTRO_CHEST_PLACE 0x58     // (chest) -> its place
+#define ASTRO_CHEST_TURN_NOW 0x68  // (where to, chest): its turn
+#define ASTRO_CHEST_MODEL 8        // in it: -> +0x80: its model
+#define ASTRO_BONE 0xbc9260        // (address of the model, 0, 0, name as FNV-1a) -> number of the bone, -1 = none
+#define ASTRO_BONE_AT 0xbc9800     // (4 x 4 floats, address of the model, 0, 0, number): where the bone is in the model
+#define ASTRO_MODEL_AT 0xbc8700    // (4 x 4 floats, address of the model, 0): where the model is in the level
+#define ASTRO_JOINT_ROOT 0xd00c62d0u
 #define ASTRO_CART_HERO 0x178      // in a cart: -> +8: who sits in it, 0 = nobody
 #define ASTRO_CART_STATE 0x14c     // in it: what it does, 0 to 9
 #define ASTRO_CART_OUT 0x341       // the states (as bits) and the two switches below with which the game itself leaves its body alone
@@ -70,6 +79,7 @@
 #define ASTRO_PAD_SPEED 0x1b0      // how fast it is turned, radians a second: x up, y left
 #define ASTRO_PAD_SEEN 0x1d4       // place known, and (+1) turning known
 #define ASTRO_PAD_READ 0x1710ef8   // where the game keeps the address of scePadRead
+#define ASTRO_HMD_INFO 0x17112b0   // where it keeps the address of sceHmdGetDeviceInformation; the first number of the answer: 0 = a headset is there
 #define ASTRO_MIC_READ 0x1711500   // where it keeps the address of sceAudioInInput: 256 samples of 16 bits at 16000 Hz, one channel
 #define ASTRO_PLAYER_HEAD 0xa5d914 // where the player's own code goes on after the head hook
 #define ASTRO_SPACE 0x2ecff88      // -> +0x140: the size of the headset's space
@@ -90,17 +100,36 @@
     S(0x2ed5dc8, 0x8620, 0.001f) S(0x2ed5dc8, 0x8830, -5000) S(0x2ed5dc8, 0x8af0, -5000)  /* the player's robot: tiny, and far below the level */ \
     S(0x2ed5dc8, 0x99e0, 1)      /* the player's robot: no cape, Astro bumps into it; its body goes and turns with its head */ \
     S(0x2edb548, 0x140, 0.001f) S(0x2edb548, 0x1f0, 0.001f)  /* the controller: too small for Astro to bump into */ \
-    S(0x2ede9c0, 0x400, 0.6f) S(0x2ede9c0, 0x4b0, 0.6f) S(0x2ede9c0, 0x560, 100) S(0x2ede9c0, 0x610, 0.9f)  /* gadget chests: how long they fly, how far away the controller may be, how long it flies to them */ \
+    S(0x2ede9c0, 0x400, 0.6f) S(0x2ede9c0, 0x4b0, 0.6f) S(0x2ede9c0, 0x560, 100) S(0x2ede9c0, 0x610, 1.2f)  /* gadget chests: how long they fly, how far away the controller may be, how long it flies to them */ \
     S(0x2ee6570, 0x820, -1) S(0x2ee6570, 0x980, 180)  /* enemies batted back by the head: any touch does it */ \
     S(0x2ee64c8, 0x7a00, 4) S(0x2ee64c8, 0x7b60, 0.3f) S(0x2ee64c8, 0x7c10, 45)  /* flowers: how far away, how thick and how wide a blow counts */ \
     S(0x2edeba8, 0x4a0, 0.05f)   /* the catapult: how long the finger has to be down before it launches */
+// FlyTargetPosFromVrPlayer: where a rescued bot flies before it goes into the controller, counted from the seat, not turned with it; 3 floats, 0xb0 apart
+#define ASTRO_BOT_SETTINGS 0x2edac80
+#define ASTRO_BOT_TARGET 0x8a0
 #define ASTRO_MARK 0x1305259       // a text that is only here in 1.04
 #define ASTRO_MARK_TEXT "sceHmdSetupDialogOpen"
 
+// Lines of the game's log with the player's PSN name in them: people send us these logs
+static inline bool astro_private_line(const char *line) {
+    static const char *const with[] = { "Login: ", "for user ", "SaveData for ", "RegisterDevice type", "UnregisterDevice type", "connected for " };
+    for (unsigned i = 0; i < sizeof(with) / sizeof(*with); i++) if (strstr(line, with[i])) return true;
+    return false;
+}
+
+// The camera behind Astro is for levels only, also not for the planets, where he stands around too. A pause changes nothing.
+static inline bool astro_in_level(int step, bool was) { return step == 10 || step == 11 ? was : step == 6 || step == 7; }
+
 // While its scene plays, the controller is seen.
 static inline bool astro_chest_comes(int state) { return state >= 2 && state <= 14; }
-// The game would fly the chest to the player's head. Here it stays, and the controller flies to it.
-static inline bool astro_chest_stays(int state) { return (state >= 2 && state <= 4) || state == 11; }  // later the game does not move it
+// The game would lift the chest and fly it to the player's head. Here it stays, and the controller flies to it. Not touched: a chest that sleeps,
+// and a small one from the moment it lets go. was, state: before and after the frame.
+static inline bool astro_chest_stays(int was, int state) { return state >= 1 && !(was >= 12 && was <= 14); }
+// Its animations lift it too, inside its model: where to put it so that its root bone keeps the height it had asleep. up: the model's own up, as long as its scale
+static inline void astro_chest_down(float out[4], const float rest[4], const float up[3], float lifted) {
+    for (int k = 0; k < 3; k++) out[k] = rest[k] - up[k] * lifted;
+    out[3] = rest[3];
+}
 
 // The headbutt goes where the player looks: up when looking up, and further there, as if standing up; never down into the ground.
 static inline float astro_nod_reach(float pitch) { return 0.4f + 0.5f * fmaxf(0, sinf(pitch)); }
@@ -198,6 +227,12 @@ static inline void astro_turn(const float q[4], const float v[3], float out[3]) 
     memcpy(out, r, 12);
 }
 
+// The game's own target is 40 cm in front of the head. The same in front of an eye somewhere else, counted from the seat.
+static inline void astro_bot_target(float out[3], const float seat[3], const float eye[3], const float turn[4]) {
+    const float ahead[3] = { 0, 0.1f, -0.4f };
+    astro_turn(turn, ahead, out);
+    for (int i = 0; i < 3; i++) out[i] += eye[i] - seat[i];
+}
 // The game makes a view from the head's pose: place = seat + turn(seat's turning, pose * scale), turning = seat's * pose's.
 // This is the way back: which pose gives the wanted view.
 static inline void astro_pose_for(const float seat_turn[4], const float seat[3], float scale, const float at[3], const float turn[4], float pose_at[3], float pose_turn[4]) {

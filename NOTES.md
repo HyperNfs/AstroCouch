@@ -358,6 +358,34 @@ Reading a plugin back over FTP gives the unpacked ELF, so its hash never matches
   +0x20d0 / +0x20e0 each frame while the game would move it, the controller flies there in 0.9 s and back in 0.7 s (state 10 gets less time),
   and the camera turns to the chest's front unless the right stick is used. Not run yet.
 
+### Run of 0x01e (log an34, 2026-12-30) and 0x01f
+- The chest still jumped to the controller: in the frame in which it takes the controller (state 4 to 5) the game moves it once more, and 0x01e no longer put it back
+  there. 0x01f puts it back in every step until it lets go; the controller takes 1.2 s to fly in.
+- The start message is "AstroCouch Loaded!" with the logo: `art/icon.png` is part of the plugin, written to /data/bsmods/astrocouch.png, and given to
+  sceKernelSendNotificationRequest as /user/data/bsmods/astrocouch.png (as in OSM-Made/PS4-Notify). Not seen on a PS4 yet.
+
+### Run of 0x01f (logs an35, an36, 2026-12-30) and 0x020
+- 0x01f: start message with the logo and the controller's flight are good, says the user, but the chest rises. Reason: in state 1 (waking up) the animation really
+  moves the chest, and the game saves the place it comes back to (+0x20d0) only after that; the other animations move its bones `locomotion` and `joint_root`.
+- 0x020 remembers place, turn and the height of joint_root while the chest sleeps (state 0, or just before the first frame of state 1), and from then to the end puts
+  it back there, less what the animation lifts joint_root. Every change of state logs both heights. Not run yet.
+- The chest's animations: data/multi_platformer/common/anim/mup_co_gadget_chest_anim_*.anim, Sony Edge format (80AE), bones by FNV-1a of their names.
+
+### Rescued bots (0x021)
+- Seen by the user: the bot first flies away, then into the controller. MupLostBot (code 0x724b40 to 0x733000), states with start / every frame: flight 0x730cd0 /
+  0x731540 to FlyTargetPosFromVrPlayer (0 0.1 -0.4) counted from the player's seat (player +0x30), then 0x72f4c0 / 0x72f9f0 into the controller.
+  Behind Astro the seat is far off. Now that setting is rewritten each frame so that seat + setting = 40 cm in front of the camera. Not run yet.
+
+### VR view in the menu (0x022)
+- User: menu in the VR view only, the camera behind Astro only once he jumps into a level. hk_run_step notes the game's step (run +0x2460: 3 and 4 planets, 5 flies there, 6 shows the level,
+  7 played, 8 result, 9 back): only 6 and 7 count as a level, 10 and 11 (pause) keep what was. Elsewhere the camera is told that Astro is not seen. Log: "step 7, in a level".
+
+### 1.0 (0x100)
+- 0x021 on the PS4: the game had the chest 0.378 above its place and the mod kept it down through the whole scene; 23,400 frames without a crash.
+- Random crash right after "frame 0": the one that was logged had the PSVR switched on ("HMD open"). Of 10 logged starts with it 1 crashed, of about 23 without it none
+  for that reason. Not proven, but the game now never opens it: sceHmdGetDeviceInformation answers "none there" (status 4), the same way as without a PSVR.
+- The log no longer has any line with the PSN name.
+
 ## Co-op mod: `astro-coop.c` (0x001 built 2026-12-29, never run)
 PSVR player = robot with the controller, TV player = Astro with the PS5-like camera. Its own plugin, not together with astro-novr (either one refuses or stays idle). Shared code moved to `astro-world.h`.
 Read in the code, not yet seen running:

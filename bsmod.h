@@ -57,13 +57,29 @@ BS_API void bs_log(const char *fmt, ...) {
     sceKernelWrite(g_bs_log, line, n);
 }
 
-BS_API void bs_notify(const char *text) {
+// icon: a picture on the PS4, as the system sees it (/user/data/...), or NULL
+BS_API void bs_send(const char *message, const char *icon) {
     OrbisNotificationRequest req;
     memset(&req, 0, sizeof(req));
     req.targetId = -1;
-    snprintf(req.message, sizeof(req.message), "%s: %s", g_pluginName, text);
+    snprintf(req.message, sizeof(req.message), "%s", message);
+    if (icon) {
+        req.useIconImageUri = 1;
+        snprintf(req.iconUri, sizeof(req.iconUri), "%s", icon);
+    }
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
+
+BS_API void bs_notify(const char *text) {
+    char message[256];
+    snprintf(message, sizeof(message), "%s: %s", g_pluginName, text);
+    bs_send(message, NULL);
+}
+
+// What a plugin says once it runs; define BS_LOADED() before this file for something else.
+#ifndef BS_LOADED
+#define BS_LOADED() bs_notify("ready")
+#endif
 
 // ---------------------------------------------------------------- IL2CPP
 
@@ -260,7 +276,7 @@ __attribute__((unused)) static void *bs_main(void *arg) {
         if (thread) il2cpp_thread_detach(thread);
     }
     bs_log(ok ? "READY" : "FAILED");
-    bs_notify(ok ? "ready" : "failed, see the log in /data/bsmods");
+    if (ok) BS_LOADED(); else bs_notify("failed, see the log in /data/bsmods");
     return NULL;
 }
 
@@ -273,7 +289,7 @@ BS_PUBLIC int32_t plugin_load(int32_t argc, const char *argv[]) {
 #ifdef BS_NATIVE
     bool ok = bs_attach_native() && mod_start();
     bs_log(ok ? "READY" : "FAILED");
-    bs_notify(ok ? "ready" : "failed, see the log in /data/bsmods");
+    if (ok) BS_LOADED(); else bs_notify("failed, see the log in /data/bsmods");
     return 0;
 #else
     OrbisPthreadAttr attr;

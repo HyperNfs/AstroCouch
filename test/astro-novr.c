@@ -46,8 +46,37 @@ static void check_low(void) {
     assert(down > 0.78f && down < 0.86f);
 }
 
+static void check_private(void) {
+    const char *const names[] = { "Login: Some_Body (id:1)", "HMD open for user Some_Body", "HMD close for user Some_Body", "DS4 connected for Some_Body", "DS4 disconnected for Some_Body",
+        "SaveData for Some_Body is ready play count = 3", "VrTracker::_RegisterDevice type = 6 for Some_Body", "VrTracker::UnregisterDevice type = 6 for Some_Body" };
+    for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) assert(astro_private_line(names[i]));
+    assert(!astro_private_line("GP01_Title Load begin") && !astro_private_line("level beanstalk"));
+}
+
+static void check_in_level(void) {
+    const int steps[] = { 0, 1, 2, 3, 4, 10, 4, 5, 6, 7, 10, 11, 7, 8, 9, 4 }, level[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0 };
+    bool in = false;
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); i++) { in = astro_in_level(steps[i], in); assert(in == level[i]); }
+}
+
+static void check_bot_target(void) {
+    const float seat[3] = { 5, 1, -30 }, eye[3] = { 7, 3, -40 }, straight[4] = { 0, 0, 0, 1 }, back[4] = { 0, 1, 0, 0 };
+    float to[3];
+    astro_bot_target(to, seat, seat, straight);  // from the seat: the game's own numbers
+    assert(fabsf(to[0]) < 1e-5f && fabsf(to[1] - 0.1f) < 1e-5f && fabsf(to[2] + 0.4f) < 1e-5f);
+    astro_bot_target(to, seat, eye, back);  // the camera elsewhere, looking the other way: seat + this = in front of it
+    assert(fabsf(seat[0] + to[0] - 7) < 1e-4f && fabsf(seat[1] + to[1] - 3.1f) < 1e-4f && fabsf(seat[2] + to[2] + 39.6f) < 1e-4f);
+}
+
 static void check_chest(void) {
-    for (int state = 0; state <= 16; state++) assert(!astro_chest_stays(state) || astro_chest_comes(state));  // only touched during its scene
+    const int large[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16 }, small[] = { 0, 1, 2, 11, 12, 14, 16 };  // as the game goes through them
+    for (int i = 1; i < 12; i++) assert(astro_chest_stays(large[i - 1], large[i]));  // from waking up to the end
+    for (int i = 1; i < 7; i++) assert(astro_chest_stays(small[i - 1], small[i]) == (small[i] <= 12));
+    assert(!astro_chest_stays(0, 0));
+    const float rest[4] = { 1, 2, 3, 1 }, up[3] = { 0, 2, 0 };  // twice as big: 0.1 in the model is 0.2 in the level
+    float at[4];
+    astro_chest_down(at, rest, up, 0.1f);
+    assert(at[0] == 1 && fabsf(at[1] - 1.8f) < 1e-5f && at[2] == 3 && at[3] == 1);
     assert(!astro_chest_comes(0) && !astro_chest_comes(1) && astro_chest_comes(2) && astro_chest_comes(10) && !astro_chest_comes(16));
 }
 
@@ -112,6 +141,9 @@ int main(int argc, char **argv) {
     check_low();
     check_apart();
     check_chest();
+    check_bot_target();
+    check_in_level();
+    check_private();
     check_shot();
     check_pose();
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;

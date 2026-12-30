@@ -4,6 +4,8 @@
 // controller, and the camera glides to the VR view and back, R2 = shoot or launch the catapult, R1 = throw the hook, L1 = pull back, touchpad = also blows. Left and right on the D-pad lean, up nods.
 // SPDX-License-Identifier: GPL-3.0-only
 #define BS_NATIVE
+#define BS_LOADED() say_loaded()
+static void say_loaded(void);
 #include "bsmod.h"
 #include "astro-novr.h"
 #include "astro-camera.h"
@@ -11,12 +13,25 @@
 #include <orbis/AudioIn.h>
 #include <orbis/Pad.h>
 
-BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x01e);
+BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x100);
+
+// The logo comes along in the plugin; the PS4's menu, which shows the notification, reads it from the disk.
+__asm__(".section .rodata\nastro_icon: .incbin \"art/icon.png\"\nastro_icon_end:\n.previous");
+extern const char astro_icon[] __attribute__((visibility("hidden"))), astro_icon_end[] __attribute__((visibility("hidden")));
+static void say_loaded(void) {
+    size_t size = astro_icon_end - astro_icon;
+    int fd = bs_create("/data/bsmods/astrocouch.png");
+    bool there = fd >= 0 && (size_t)sceKernelWrite(fd, astro_icon, size) == size;
+    if (fd >= 0) sceKernelClose(fd);
+    if (!there) bs_log("logo not written: %#x", fd);
+    bs_send("AstroCouch Loaded!", there ? "/user/data/bsmods/astrocouch.png" : NULL);  // the same place, as the menu sees it
+}
 
 enum { FLAT = 2 };
+typedef float Four __attribute__((vector_size(16)));
 #define AC_AIM_UP AC_PITCH_REST  // from behind Astro a gadget points level when the camera has its normal height
 static int g_lines;
-static bool g_arena, g_blowing, g_hidden, g_rope_out, g_catapult;
+static bool g_in_level, g_arena, g_blowing, g_hidden, g_rope_out, g_catapult;
 static int g_gadget;            // what Astro has now
 static uint64_t g_shown_at;     // when a gadget last came to the controller, 0 = never
 static uint64_t g_chest_at;     // when a gadget chest was last on its way or open
@@ -28,12 +43,26 @@ static unsigned g_waits, g_kept;  // for the log: waits for the TV, and pictures
 ASTRO_HOOKS(X)
 #undef X
 
-static void hk_setup_wait(int *window) { window[0] = 2; bs_log("PSVR window skipped"); }  // 2 = done
+// The game never opens the PSVR, also when it is switched on: then everybody plays the way that is tested most. The one start
+// that crashed for no known reason had it open.
+static int no_headset(int *info) { info[0] = 4; return 0; }
+static void hk_setup_wait(int *window) {  // the game asks for the headset right after this
+    window[0] = 2;  // done
+    bs_log("PSVR window skipped");
+    replace_call(ASTRO_HMD_INFO, no_headset, "PSVR stays off");
+}
 static void hk_camera_on(void *tracker) { (void)tracker; bs_log("PS Camera stays off"); }
 static bool hk_camera_found(void *tracker, void *device) { (void)tracker; (void)device; return false; }  // place_controller does it
 static bool hk_camera_picture(void *tracker, void *picture) { (void)tracker; (void)picture; return false; }  // the camera is off: the game would copy from nowhere
 static bool hk_headset_check(void) { return false; }
 static bool hk_worn(int what) { (void)what; return true; }
+
+static int hk_run_step(char *run, void *caller) {
+    int step = BS_FIELD(int, run, ASTRO_RUN_STEP);
+    g_in_level = astro_in_level(step, g_in_level);
+    bs_log("step %d, %s", step, g_in_level ? "in a level" : "menu");
+    return ((int (*)(char *, void *))o_run_step)(run, caller);
+}
 
 static void game_line(const char *kind, const char *fmt, va_list ap) {
     char text[400];
@@ -56,7 +85,8 @@ static void game_line(const char *kind, const char *fmt, va_list ap) {
         bs_log("touchpad %s", touchpad > 0 ? "opens" : "closed");
     }
     static const char *const noise[] = {"[Resource:LoadData]", "File Open", "File Close", "js::fx", "Load streamed texture",
-                                       "Create GameObject", "Load table", "Login: "};  // the last has PSN names in it, and people send us these logs
+                                       "Create GameObject", "Load table"};
+    if (astro_private_line(text)) return;
     for (unsigned i = 0; i < sizeof(noise) / sizeof(*noise); i++) if (strstr(text, noise[i])) return;
     if (__atomic_fetch_add(&g_lines, 1, __ATOMIC_RELAXED) >= 3000) return;  // shortcut: only the first 3000 lines, more if a late problem needs them
     text[strcspn(text, "\r\n")] = 0;
@@ -208,7 +238,6 @@ static int hk_brightness(void *screen, float much) {
 
 // In a mine cart Astro's own body is out of play, so the cart says where he is.
 static void hk_cart(char *cart, float dt) {
-    typedef float Four __attribute__((vector_size(16)));
     static int was = -1;
     ((void (*)(char *, float))o_cart)(cart, dt);
     char *hero = BS_FIELD(char *, cart, ASTRO_CART_HERO), *body = BS_FIELD(char *, cart, ASTRO_CART_BODY);
@@ -251,22 +280,52 @@ static void hk_controller(char *controller, float dt) {
     g_rope_out = out;
 }
 
-// The chest stays where it is, and the controller flies to it and back.
+// Where a chest is, how it is turned, and how high its root bone is in its model.
+typedef struct { float at[4], turn[4], root; } __attribute__((aligned(16))) Chest;
+static float chest_root(char *chest, float up[3]) {
+    void *model = BS_FIELD(void *, BS_FIELD(char *, chest, ASTRO_CHEST_MODEL), 0x80);
+    float m[16] __attribute__((aligned(32)));
+    ((void *(*)(float *, void **, unsigned))(g_bs_text + ASTRO_MODEL_AT))(m, &model, 0);
+    memcpy(up, m + 4, 3 * sizeof(float));
+    int bone = ((int (*)(void **, unsigned, unsigned, uint64_t))(g_bs_text + ASTRO_BONE))(&model, 0, 0, ASTRO_JOINT_ROOT);
+    if (bone < 0) return 0;
+    ((void *(*)(float *, void **, unsigned, unsigned, unsigned))(g_bs_text + ASTRO_BONE_AT))(m, &model, 0, 0, bone);
+    return m[13];
+}
+
+// The chest stays where it slept, and the controller flies to it and back.
 static void hk_chest(char *chest, float dt) {
+    static char *held;
+    static Chest rest;
+    char *table = BS_FIELD(char *, chest, 0);
     int was = BS_FIELD(int, chest, ASTRO_CHEST_STATE);
+    Chest now;
+    float up[3];
+    if (was == 0 && held == chest) held = NULL;  // a new one at the same address
+    if (was <= 1 && held != chest) {  // Astro wakes it between two frames: this is still how it slept
+        Four at = ((Four (*)(char *))BS_FIELD(void *, table, ASTRO_CHEST_PLACE))(chest);
+        memcpy(now.at, &at, sizeof(at));
+        ((void (*)(float *, char *))BS_FIELD(void *, table, ASTRO_CHEST_TURN_NOW))(now.turn, chest);
+        now.root = chest_root(chest, up);
+    }
     ((void (*)(char *, float))o_chest)(chest, was == 10 ? dt * 0.15f : dt);  // 10: the way back, 0.1 s in the game, because there it is a hand's width
     int state = BS_FIELD(int, chest, ASTRO_CHEST_STATE);
-    if (state != was) bs_log("chest state %d -> %d", was, state);
-    if (!astro_chest_comes(state)) return;
-    float from[4] __attribute__((aligned(16))), turn[4] __attribute__((aligned(16)));
-    memcpy(from, chest + ASTRO_CHEST_FROM, sizeof(from));
-    memcpy(turn, chest + ASTRO_CHEST_TURN, sizeof(turn));
-    g_chest_yaw = 2 * atan2f(turn[1], turn[3]);
-    g_chest_at = sceKernelGetProcessTime();
-    if (!astro_chest_stays(state)) return;
-    char *table = BS_FIELD(char *, chest, 0);
-    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_AT))(chest, from);
-    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_TURNED))(chest, turn);
+    if (was <= 1 && state >= 1 && held != chest) { held = chest; rest = now; }
+    if (astro_chest_comes(state)) {
+        const float *turn = held == chest ? rest.turn : (const float *)(chest + ASTRO_CHEST_TURN);
+        g_chest_yaw = 2 * atan2f(turn[1], turn[3]);
+        g_chest_at = sceKernelGetProcessTime();
+    }
+    if (held != chest) return;
+    if (!astro_chest_stays(was, state)) { held = NULL; return; }
+    Four at = ((Four (*)(char *))BS_FIELD(void *, table, ASTRO_CHEST_PLACE))(chest);
+    float lifted = chest_root(chest, up) - rest.root;
+    if (state != was) bs_log("chest state %d -> %d: the game has it %.3f above its place, its animation %.3f", was, state, at[1] - rest.at[1], up[1] * lifted);
+    astro_chest_down(now.at, rest.at, up, lifted);
+    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_AT))(chest, now.at);
+    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_TURNED))(chest, rest.turn);
+    memcpy(chest + ASTRO_CHEST_FROM, rest.at, sizeof(rest.at));  // the game brings it back to here
+    memcpy(chest + ASTRO_CHEST_TURN, rest.turn, sizeof(rest.turn));
 }
 
 // Every new kind of thing that Astro can bump into and that comes close to him, apart from the level itself.
@@ -489,7 +548,7 @@ static void move_camera(char *app, uint64_t now) {
         in.tilt_y = g_speed[0] * in.dt;
     }
     lock();
-    in.seen = g_shared.seen_at && now - g_shared.seen_at < 100000;
+    in.seen = g_in_level && g_shared.seen_at && now - g_shared.seen_at < 100000;
     in.hero = g_shared.hero;
     in.cart = g_shared.cart_at && now - g_shared.cart_at < 100000;
     in.seated = !in.cart && g_shared.seated_at && now - g_shared.seated_at < 100000;
@@ -574,9 +633,14 @@ static void move_camera(char *app, uint64_t now) {
     g_shared.dark = g_cam.dark * (1 - g_cam.aim);
     astro_look(g_cam.eye_yaw, g_cam.eye_pitch, g_shared.turn);
     astro_look(yaw, pitch, g_shared.look);
+    static const float straight[4] = { 0, 0, 0, 1 };
+    float target[3];
+    astro_bot_target(target, g_shared.seat, g_cam.behind ? g_shared.at : g_shared.seat, g_cam.behind ? g_shared.turn : straight);
     memcpy(g_shared.cast, g_cam.cast, sizeof(g_cam.cast));
     g_shared.sent = g_cam.casts;
     unlock();
+    char *bots = *(char **)(g_bs_text + ASTRO_BOT_SETTINGS);
+    if (bots) for (int i = 0; i < 3; i++) BS_FIELD(float, bots, ASTRO_BOT_TARGET + i * 0xb0) = target[i];
     if (followed != g_cam.behind) bs_log("camera %s, Astro at %.2f %.2f %.2f", g_cam.behind ? "behind Astro" : "at the seat",
                                             (double)in.hero.x, (double)in.hero.y, (double)in.hero.z);
     char *zoom = BS_FIELD(char *, app, ASTRO_ZOOM);
