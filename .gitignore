@@ -1,0 +1,9 @@
+obj/
+bin/
+__pycache__/
+*.elf
+*.pkg
+*.log
+# only on the maker's device
+NOTES-private.md
+old/
