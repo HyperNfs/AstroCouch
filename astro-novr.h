@@ -22,8 +22,14 @@
     X(0xccdf50, camera_picture) /* the silhouette screen: gives the newest picture of the PS Camera, false = none */ \
     X(0x755d70, cart)         /* every frame, a mine cart or boat: moves it along its track */ \
     X(0x5f06f0, controller)   /* every frame in a level: the controller in the picture and the gadget on it */ \
+    X(0x46f980, chest)        /* every frame, a gadget chest: the scene when Astro opens it */ \
     X(0xf70480, brightness)   /* sets how much the TV output is brightened, 0.1 to 2; recordings are made before that */ \
     X(0xf7e290, draw_scene)   /* draws a scene, on the TV straight into the picture the TV shows next */
+#define ASTRO_CHEST_STATE 0x20c8   // in a chest: 0 = asleep, 1 wakes up, 2 flies to the player, 3 and 4 wait for the controller, 5 to 9 hold it and give the gadget, 10 let go; 11 to 14: a small chest, 16 = done
+#define ASTRO_CHEST_FROM 0x20d0    // where it was when it woke up, 4 floats
+#define ASTRO_CHEST_TURN 0x20e0    // how it was turned when it began to fly
+#define ASTRO_CHEST_AT 0x70        // in its table: (chest, place)
+#define ASTRO_CHEST_TURNED 0x78    // (chest, turn)
 #define ASTRO_CART_HERO 0x178      // in a cart: -> +8: who sits in it, 0 = nobody
 #define ASTRO_CART_STATE 0x14c     // in it: what it does, 0 to 9
 #define ASTRO_CART_OUT 0x341       // the states (as bits) and the two switches below with which the game itself leaves its body alone
@@ -84,13 +90,17 @@
     S(0x2ed5dc8, 0x8620, 0.001f) S(0x2ed5dc8, 0x8830, -5000) S(0x2ed5dc8, 0x8af0, -5000)  /* the player's robot: tiny, and far below the level */ \
     S(0x2ed5dc8, 0x99e0, 1)      /* the player's robot: no cape, Astro bumps into it; its body goes and turns with its head */ \
     S(0x2edb548, 0x140, 0.001f) S(0x2edb548, 0x1f0, 0.001f)  /* the controller: too small for Astro to bump into */ \
-    S(0x2ede9c0, 0x400, 0.01f) S(0x2ede9c0, 0x4b0, 0.01f) S(0x2ede9c0, 0x560, 100) S(0x2ede9c0, 0x2a0, 1.2f) \
+    S(0x2ede9c0, 0x400, 0.6f) S(0x2ede9c0, 0x4b0, 0.6f) S(0x2ede9c0, 0x560, 100) S(0x2ede9c0, 0x610, 0.9f)  /* gadget chests: how long they fly, how far away the controller may be, how long it flies to them */ \
     S(0x2ee6570, 0x820, -1) S(0x2ee6570, 0x980, 180)  /* enemies batted back by the head: any touch does it */ \
     S(0x2ee64c8, 0x7a00, 4) S(0x2ee64c8, 0x7b60, 0.3f) S(0x2ee64c8, 0x7c10, 45)  /* flowers: how far away, how thick and how wide a blow counts */ \
-    S(0x2edeba8, 0x4a0, 0.05f)   /* the catapult: how long the finger has to be down before it launches */ \
-    S(0x2ede9c0, 0x8d0, 1.2f)    /* gadget chests: come at once, above the camera, and take the controller from anywhere */
+    S(0x2edeba8, 0x4a0, 0.05f)   /* the catapult: how long the finger has to be down before it launches */
 #define ASTRO_MARK 0x1305259       // a text that is only here in 1.04
 #define ASTRO_MARK_TEXT "sceHmdSetupDialogOpen"
+
+// While its scene plays, the controller is seen.
+static inline bool astro_chest_comes(int state) { return state >= 2 && state <= 14; }
+// The game would fly the chest to the player's head. Here it stays, and the controller flies to it.
+static inline bool astro_chest_stays(int state) { return (state >= 2 && state <= 4) || state == 11; }  // later the game does not move it
 
 // The headbutt goes where the player looks: up when looking up, and further there, as if standing up; never down into the ground.
 static inline float astro_nod_reach(float pitch) { return 0.4f + 0.5f * fmaxf(0, sinf(pitch)); }

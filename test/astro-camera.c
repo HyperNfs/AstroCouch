@@ -58,11 +58,24 @@ int main(void) {
     run(&j, &ji, 3, still);
     float out = ac_dist(j.at, j.hero);
     g_wall = ji.hero.z + 0.5f;                                 // a wall close behind Astro
-    run(&j, &ji, 0.5f, still);
-    assert(j.at.z < g_wall && ac_dist(j.at, j.hero) < out);
+    float nearest = 9, jump = 0, start = j.pitch;
+    for (int i = 0; i < 120; i++) {
+        AcV was = j.at;
+        run(&j, &ji, 1 / 60.0f, still);
+        nearest = fminf(nearest, ac_dist(j.at, j.hero)); jump = fmaxf(jump, ac_dist(j.at, was));
+    }
+    printf("wall at 0.5 m: nearest %.2f of %.2f m, at most %.3f m a frame, looks %.0f degrees further down\n", nearest, out, jump, (start - j.pitch) / AC_DEG);
+    assert(nearest > 0.75f && nearest < out && jump < 0.12f && j.lift > 15 * AC_DEG && j.pitch < start - 10 * AC_DEG);  // softly, over Astro's head, not into the back
     g_wall = 1e9f;
-    ji.move_y = 1; run(&j, &ji, 3, still);                     // gone: out again while playing
-    assert(ac_dist(j.at, j.hero) > out - 0.2f);
+    jump = 0;
+    for (int i = 0; i < 300; i++) { AcV was = j.at; run(&j, &ji, 1 / 60.0f, still); jump = fmaxf(jump, ac_dist(j.at, was)); }
+    assert(ac_dist(j.at, j.hero) > out - 0.2f && jump < 0.05f && j.lift < 0.02f);  // gone: slowly out and down again
+    float hit[AC_CASTS];
+    for (int i = 0; i < AC_CASTS; i++) hit[i] = 1;
+    AstroCam one = j;
+    hit[AC_WALL + 2] = 0.3f; ac_answer(&one, j.cast, hit, AC_CASTS); assert(one.blocked == 0);  // a thin thing does nothing
+    hit[AC_WALL + 1] = 0.5f; ac_answer(&one, j.cast, hit, AC_CASTS); assert(one.blocked == 0.5f);
+    ji.move_y = 1; run(&j, &ji, 3, still);
 
     float top = j.at.y;
     g_floor = -100;

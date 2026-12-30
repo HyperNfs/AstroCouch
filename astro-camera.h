@@ -9,7 +9,8 @@
 // Places are in the game's world, in metres. Yaw turns left, pitch looks up; both in radians. Forward is -z.
 typedef struct { float x, y, z; } AcV;
 typedef struct { AcV from, to; float radius; } AcCast;  // a ball pushed through the level; the answer is how far it gets, 0 to 1
-enum { AC_GROUND, AC_WALL = 1, AC_OPEN = 5, AC_REACH = 13, AC_CASTS };
+enum { AC_LIFTS = 4 };  // how high the camera may go over a wall: not, or one to three steps
+enum { AC_GROUND, AC_WALL = 1, AC_OPEN = 5, AC_REACH = 13, AC_ROOM = 14, AC_CASTS = AC_ROOM + AC_LIFTS };
 
 typedef struct {
     float dt;                        // seconds since the last frame
@@ -43,7 +44,9 @@ typedef struct {
     // inside
     float seen_for, gone_for, mounted_for;
     AcV hero, velocity, pivot, orbited;
-    float turn, tilt, radius, intrusion, played, blocked_for, look_in_x, look_in_y, turn_in, idle_for, rest_from, rested, extra;
+    float turn, tilt, radius, intrusion, intrusion_speed, free_for, look_in_x, look_in_y, turn_in, idle_for, rest_from, rested, extra;
+    float room[AC_LIFTS], lift, lift_speed, lower_for;  // the share of the way that is free at each height, and how far up the camera is
+    int lifted;
     float ground, stood, fallen_for, lost_for, across_for, along_for;
     bool resting, side_on, side_turned, falling, brought_back;
     bool riding; float aside, slope;  // in a mine cart: how far the stick turned the view, and how steep the track is
@@ -62,6 +65,8 @@ typedef struct {
 #define AC_PITCH_REST (20 * AC_DEG)
 #define AC_PITCH_BOSS (10 * AC_DEG)  // bosses are tall
 #define AC_BOSS_ZOOM 0.8504f  // at the seat in a boss room: 76 degrees high instead of 67.2, so the boss and Astro both fit
+#define AC_NEAREST (0.9f * AC_UNIT)  // no wall pulls the camera closer to Astro than this
+#define AC_LIFT_STEP (18 * AC_DEG)
 #define AC_AIM_IN 0.6f    // seconds to glide to the seat, and back
 #define AC_AIM_BACK 0.6f
 #define AC_ARRIVE 1.2f   // and from the seat to behind Astro when he comes into the level
@@ -98,8 +103,14 @@ static inline void ac_answer(AstroCam *c, const AcCast *sent, const float *hit, 
         c->floor = ac_mix(down->from.y, down->to.y, hit[AC_GROUND]) - down->radius;
     }
     if (n < AC_CASTS) return;
-    c->blocked = c->openness = 0;
-    for (int i = AC_WALL; i < AC_OPEN; i++) c->blocked = fmaxf(c->blocked, 1 - hit[i]);
+    float first = 1, second = 1;  // one of the four alone is a corner or a thin thing: that does not count
+    for (int i = AC_WALL; i < AC_OPEN; i++) {
+        if (hit[i] < first) second = first, first = hit[i];
+        else second = fminf(second, hit[i]);
+    }
+    c->blocked = 1 - second;
+    for (int i = 0; i < AC_LIFTS; i++) c->room[i] = hit[AC_ROOM + i];
+    c->openness = 0;
     for (int i = AC_OPEN; i < AC_REACH; i++) c->openness += hit[i] / (AC_REACH - AC_OPEN);
     c->reach = fmaxf(hit[AC_REACH] * AC_SIGHT, 1);
 }
@@ -213,22 +224,37 @@ static inline void ac_follow(AstroCam *c, float dt, float share) {
 
 static inline AcV ac_back(float yaw, float tilt) { return (AcV){ sinf(yaw) * cosf(tilt), sinf(tilt), cosf(yaw) * cosf(tilt) }; }
 
-// Walls pull the camera in at once; it goes out again slowly, and only while the player plays.
+// Goes to a place softly, starting and stopping without a jerk, in about twice the time given.
+static inline float ac_spring(float x, float *speed, float to, float time, float dt) {
+    float w = 2 / time, e = expf(-w * dt), d = x - to, v = (*speed + w * d) * dt;
+    *speed = (*speed - w * v) * e;
+    return to + (d + v) * e;
+}
+
+static inline float ac_lift(const AstroCam *c, int steps) { return fminf(steps * AC_LIFT_STEP, fmaxf(0, 70 * AC_DEG - c->tilt)); }
+
+// A wall behind Astro: the camera first rises to look over Astro's head, as far as there is more room up there. Only what is still
+// missing pulls it in, softly and never right up to Astro's back. It goes back slowly, once the way has been free for a moment.
 static inline void ac_walls(AstroCam *c, const AcIn *in) {
-    float dt = in->dt, needed = fminf(c->radius * c->blocked, fmaxf(0, c->radius - 0.3f * AC_UNIT));
-    if (c->intrusion <= needed) {
-        c->intrusion = needed;
-        c->blocked_for = 0;
-    } else {
-        float playing = fmaxf(ac_len(in->look_x, in->look_y, 0), ac_len(in->move_x, in->move_y, 0));
-        c->played = ac_keep(c->played, playing, playing > c->played ? 0.7f : 0.93f, dt);
-        c->blocked_for += dt * c->played;
-        float easing = ac_clamp((c->blocked_for - 0.1f) / 0.1f, 0, 1);
-        c->intrusion = fminf(ac_keep(c->intrusion, needed, 0.92f + 0.08f * (1 - easing * c->played), dt), c->radius);
+    float dt = in->dt;
+    int best = 0;
+    float worth = 0;
+    for (int i = 0; i < AC_LIFTS && c->tilt > 0 && c->room[0] < (c->lifted ? 0.8f : 0.7f); i++) {
+        float w = fminf(c->room[i], 0.7f) - 0.05f * i + (i == c->lifted ? 0.06f : 0);  // no higher than needed, and no back and forth
+        if (w > worth) best = i, worth = w;
     }
+    c->lower_for = best < c->lifted ? c->lower_for + dt : 0;
+    if (best > c->lifted || c->lower_for > 0.4f) c->lifted = best;
+    c->lift = ac_spring(c->lift, &c->lift_speed, ac_lift(c, c->lifted), ac_lift(c, c->lifted) < c->lift ? 0.55f : 0.3f, dt);
+
+    float needed = fminf(c->radius * c->blocked, fmaxf(0, c->radius - AC_NEAREST));
+    c->free_for = needed > c->intrusion - 0.02f ? 0 : c->free_for + dt;
+    if (c->free_for == 0) c->intrusion = ac_spring(c->intrusion, &c->intrusion_speed, needed, 0.16f, dt);
+    else c->intrusion = ac_spring(c->intrusion, &c->intrusion_speed, c->free_for < 0.25f ? c->intrusion : needed, 0.5f, dt);
+    c->intrusion = ac_clamp(c->intrusion, 0, c->radius);
     const float a = 4 * AC_DEG, u = 2.25f * AC_DEG, length = c->radius / (cosf(a) * cosf(u));
     for (int i = 0; i < 4; i++) {
-        AcV way = ac_back(c->turn + (i & 1 ? a : -a), c->tilt + (i & 2 ? u : -u));
+        AcV way = ac_back(c->turn + (i & 1 ? a : -a), c->tilt + c->lift + (i & 2 ? u : -u));
         ac_cast(c, c->orbited, (AcV){ c->orbited.x + way.x * length, c->orbited.y + way.y * length, c->orbited.z + way.z * length });
     }
     AcV from = { c->hero.x, c->hero.y + AC_UNIT, c->hero.z };  // how open it is around Astro
@@ -236,8 +262,12 @@ static inline void ac_walls(AstroCam *c, const AcIn *in) {
         float way = 6.2831853f * i / (AC_REACH - AC_OPEN);
         ac_cast(c, from, (AcV){ from.x + sinf(way) * 3 * AC_UNIT, from.y, from.z + cosf(way) * 3 * AC_UNIT });
     }
-    AcV back = ac_back(c->turn, c->tilt);
+    AcV back = ac_back(c->turn, c->tilt + c->lift);
     ac_cast(c, c->at, (AcV){ c->at.x - back.x * AC_SIGHT, c->at.y - back.y * AC_SIGHT, c->at.z - back.z * AC_SIGHT });
+    for (int i = 0; i < AC_LIFTS; i++) {
+        AcV way = ac_back(c->turn, c->tilt + ac_lift(c, i));
+        ac_cast(c, c->orbited, (AcV){ c->orbited.x + way.x * c->radius, c->orbited.y + way.y * c->radius, c->orbited.z + way.z * c->radius });
+    }
 }
 
 static inline void ac_behind(AstroCam *c, const AcIn *in) {
@@ -248,7 +278,9 @@ static inline void ac_behind(AstroCam *c, const AcIn *in) {
         c->turn = c->brought_back ? in->seat_yaw : atan2f(-(in->hero.x - c->at.x), -(in->hero.z - c->at.z));
         c->tilt = in->arena ? AC_PITCH_BOSS : AC_PITCH_REST;
         c->ground = c->stood = in->hero.y;
-        c->intrusion = c->played = c->blocked_for = c->look_in_x = c->look_in_y = c->turn_in = c->idle_for = c->mounted_for = 0;
+        c->intrusion = c->intrusion_speed = c->free_for = c->lift = c->lift_speed = c->lower_for = c->look_in_x = c->look_in_y = c->turn_in = c->idle_for = c->mounted_for = 0;
+        c->lifted = 0;
+        for (int i = 0; i < AC_LIFTS; i++) c->room[i] = 1;
         c->blocked = c->across_for = c->along_for = c->fallen_for = c->lost_for = 0;
         c->resting = c->side_on = c->side_turned = c->brought_back = c->has_floor = false;
         ac_frame(c, c->tilt, &c->radius, &zoom);
@@ -269,7 +301,7 @@ static inline void ac_behind(AstroCam *c, const AcIn *in) {
     ac_follow(c, dt, share);
     c->orbited = (AcV){ c->pivot.x, c->pivot.y + ac_mix(ac_mix(0.28f, 0.5f, share), 0.175f, c->intrusion / c->radius) * AC_UNIT, c->pivot.z };
     ac_walls(c, in);
-    AcV back = ac_back(c->turn, c->tilt);
+    AcV back = ac_back(c->turn, c->tilt + c->lift);
     float out = c->radius - c->intrusion;
     AcV target = { c->orbited.x + back.x * out, c->orbited.y + back.y * out, c->orbited.z + back.z * out };
     if (c->mounted_for < 0.7f && ac_dist(target, c->at) < 3 * AC_UNIT) ac_approach(&c->at, target, ac_blend(dt, 0.15f));

@@ -11,7 +11,7 @@
 #include <orbis/AudioIn.h>
 #include <orbis/Pad.h>
 
-BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x01c);
+BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x01e);
 
 enum { FLAT = 2 };
 #define AC_AIM_UP AC_PITCH_REST  // from behind Astro a gadget points level when the camera has its normal height
@@ -19,6 +19,8 @@ static int g_lines;
 static bool g_arena, g_blowing, g_hidden, g_rope_out, g_catapult;
 static int g_gadget;            // what Astro has now
 static uint64_t g_shown_at;     // when a gadget last came to the controller, 0 = never
+static uint64_t g_chest_at;     // when a gadget chest was last on its way or open
+static float g_chest_yaw;       // looking that way, its front is seen
 static uint64_t g_opened_at;    // when its touchpad opened for a bot or a gadget, 0 = it is closed
 static unsigned g_waits, g_kept;  // for the log: waits for the TV, and pictures that kept their camera
 
@@ -247,6 +249,24 @@ static void hk_controller(char *controller, float dt) {
     bool out = rope && (unsigned)(BS_FIELD(int, rope, 0x50) - 1) < 2;
     if (out != g_rope_out) bs_log("rope %s", out ? "out" : "in");
     g_rope_out = out;
+}
+
+// The chest stays where it is, and the controller flies to it and back.
+static void hk_chest(char *chest, float dt) {
+    int was = BS_FIELD(int, chest, ASTRO_CHEST_STATE);
+    ((void (*)(char *, float))o_chest)(chest, was == 10 ? dt * 0.15f : dt);  // 10: the way back, 0.1 s in the game, because there it is a hand's width
+    int state = BS_FIELD(int, chest, ASTRO_CHEST_STATE);
+    if (state != was) bs_log("chest state %d -> %d", was, state);
+    if (!astro_chest_comes(state)) return;
+    float from[4] __attribute__((aligned(16))), turn[4] __attribute__((aligned(16)));
+    memcpy(from, chest + ASTRO_CHEST_FROM, sizeof(from));
+    memcpy(turn, chest + ASTRO_CHEST_TURN, sizeof(turn));
+    g_chest_yaw = 2 * atan2f(turn[1], turn[3]);
+    g_chest_at = sceKernelGetProcessTime();
+    if (!astro_chest_stays(state)) return;
+    char *table = BS_FIELD(char *, chest, 0);
+    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_AT))(chest, from);
+    ((void (*)(char *, const float *))BS_FIELD(void *, table, ASTRO_CHEST_TURNED))(chest, turn);
 }
 
 // Every new kind of thing that Astro can bump into and that comes close to him, apart from the level itself.
@@ -498,17 +518,18 @@ static void move_camera(char *app, uint64_t now) {
     in.close = close || off || in.arena;  // a boss is always fought from the VR view
     bool used = g_gadget && !rope && ((used_at && now - used_at < 400000) || in.arena), story = !g_cam.behind || g_cam.shot || in.seated;
     // shortcut: 15 s at most, for when the level ends before the touchpad closes; longer if a scene is cut short
-    bool scene = !rope && ((g_shown_at && now - g_shown_at < 2500000) || (g_opened_at && now - g_opened_at < 15000000)), shown = used || scene;
+    bool scene = !rope && ((g_chest_at && now - g_chest_at < 200000) || (g_shown_at && now - g_shown_at < 2500000) || (g_opened_at && now - g_opened_at < 15000000)), shown = used || scene;
     low = astro_low(low, shown || story, in.dt);
     g_hidden = !shown && !story && (rope || low > ASTRO_LOW_GONE);
     bool pointing = g_cam.loaded || g_cam.shot || used;  // then it has to point at the middle of the picture, or level from behind Astro
-    float tilt_to = !pointing && (shown || story) ? ASTRO_SEEN_TILT : pointing && g_cam.behind ? AC_AIM_UP * (1 - g_cam.aim) : 0;
+    float tilt_to = !pointing && (shown || story) ? ASTRO_SEEN_TILT : pointing && g_cam.behind ? (AC_AIM_UP + g_cam.lift) * (1 - g_cam.aim) : 0;
     tilt += (tilt_to - tilt) * (1 - expf(-(pointing ? 15 : 6) * in.dt));
     // shortcut: only the level counts, not enemies in front of it, so it points up to a few degrees low on those; cast at them too if shots miss
     reach += ((in.rings_seen ? fmaxf(ac_dist(in.rings, in.seat), 1) : g_cam.behind ? g_cam.reach : 4) - reach) * (1 - expf(-10 * in.dt));
     float lean_to = g_buttons & ORBIS_PAD_BUTTON_RIGHT ? 0.3f : g_buttons & ORBIS_PAD_BUTTON_LEFT ? -0.3f : 0;
     lean += ac_clamp(lean_to - lean, -2 * in.dt, 2 * in.dt);
     nod += ac_clamp((g_buttons & ORBIS_PAD_BUTTON_UP ? astro_nod_reach(g_cam.behind ? g_cam.eye_pitch : pitch) : 0) - nod, -2 * in.dt, 2 * in.dt);  // hits what hangs in front of the head
+    if (g_chest_at && now - g_chest_at < 200000 && in.look_x == 0) g_cam.turn = ac_wrap(g_cam.turn + ac_wrap(g_chest_yaw - g_cam.turn) * ac_blend(in.dt, 0.6f));
     ac_step(&g_cam, &in);
     static float dot;
     dot += (((used || g_cam.loaded) ? g_cam.aim : 0) - dot) * (1 - expf(-12 * in.dt));
@@ -547,7 +568,7 @@ static void move_camera(char *app, uint64_t now) {
     if (in_astro && !(g_shared.in_astro && g_rope_out)) {  // Astro walks on the rope, so its start stays where it was shot from
         const float from[3] = { g_cam.hero.x - ahead_x * 0.15f, g_cam.hero.y + 0.12f, g_cam.hero.z - side * 0.15f };
         memcpy(g_shared.from, from, 12);
-        astro_look(g_cam.eye_yaw, g_cam.eye_pitch + AC_AIM_UP * (1 - g_cam.aim), g_shared.aim);
+        astro_look(g_cam.eye_yaw, g_cam.eye_pitch + (AC_AIM_UP + g_cam.lift) * (1 - g_cam.aim), g_shared.aim);
     }
     g_shared.in_astro = in_astro;
     g_shared.dark = g_cam.dark * (1 - g_cam.aim);

@@ -334,11 +334,29 @@ Reading a plugin back over FTP gives the unpacked ELF, so its hash never matches
   direction (the boss), or stays when a gadget is held, but keeps Astro inside the picture (ac_watch_boss). L2 = 0.4 x speed. The dot is always there with a gadget.
   Not known: whether things at the edge of the wider picture are left out by the game.
 
-### 0x01c (on the PS4 since 2026-12-30, not tested yet): the controller comes up for bots and gadgets
+### 0x01c (on the PS4 since 2026-12-30): the controller comes up for bots and gadgets
 - The hook works (0x019). L1 must not bring the controller up, but a rescued bot or a new gadget should, until its animation is over.
 - The game's log brackets these scenes: "Play: mup_controller_anim_touchpad_open*" (also _for_lost_bot, _underwater), then "Finished: mup_controller_anim_touchpad_close".
   Gadget chests seen in an24. A bot rescued inside a level was never logged (log full by then), so that it does the same is a guess; now "touchpad opens/closed" is always logged.
 - Not while the hook's rope is out: Astro walks on it, so its start must stay.
+
+### Run of 0x01c (log an31, 4.4 minutes of video, beanstalk, 2026-12-30) and 0x01d
+- The tearing is gone: 2 doubtful frames of 1199 (20 s of 60), at other heights, against 32 of 472 with 0x018. 60 fps all the time.
+- The gadget chest's scene was not seen: the controller only came up at its end. The chest (0x46f980, state +0x20c8) flies to head + `GoalPosition`
+  (settings 0x2ede9c0, the game's own: 0, -0.62, -0.73 m) and then holds the controller itself (0x5f2650 to 0x5f26c0), so moving the controller does nothing.
+  Our old settings sent both above and behind the camera, in 0.01 s. 0x01d: hook `chest` writes the place anew each frame, 1.15 m ahead and 0.22 m under the
+  middle of the picture, turns the chest to the camera and keeps it there (states 2 to 9); the flight takes the game's 2 s again, the controller goes in within 0.4 s
+  (`PadConnectTime`, +0x610) and is shown for the whole scene. "chest state a -> b" is logged. Not run yet; small chests (states 11 to 14) never seen.
+- The camera went too close to Astro at walls (0.47 to 0.75 m, in the open 1.9) and jumped there in one frame. 0x01d, no longer as in ps-river:
+  a wall first makes the camera rise (18, 36 or 50 degrees, only as far as needed) to look over Astro's head; what is still missing pulls it in with a soft spring (0.16 s),
+  never closer than 0.81 m; one of the four balls alone (a corner, a thin thing) does nothing; it waits 0.25 s before it goes back (0.5 s).
+  A gadget's direction leaves the rise out. In the made-up level: never under 1.05 m from Astro, at most 0.105 m a frame.
+
+### Run of 0x01d (log an33, 2026-12-30) and 0x01e
+- 0x01d crashed at its first start, right after "frame 0" (the old random start crash of 0x004, still open), then ran for 28,000 frames without one.
+- The chest's scene works (states 1 2 3 4 5 6 7 8 9 10 16), but the user wants the chest to stay and the controller to come. 0x01e: the chest is put back to
+  +0x20d0 / +0x20e0 each frame while the game would move it, the controller flies there in 0.9 s and back in 0.7 s (state 10 gets less time),
+  and the camera turns to the chest's front unless the right stick is used. Not run yet.
 
 ## Co-op mod: `astro-coop.c` (0x001 built 2026-12-29, never run)
 PSVR player = robot with the controller, TV player = Astro with the PS5-like camera. Its own plugin, not together with astro-novr (either one refuses or stays idle). Shared code moved to `astro-world.h`.

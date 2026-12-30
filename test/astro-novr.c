@@ -46,6 +46,11 @@ static void check_low(void) {
     assert(down > 0.78f && down < 0.86f);
 }
 
+static void check_chest(void) {
+    for (int state = 0; state <= 16; state++) assert(!astro_chest_stays(state) || astro_chest_comes(state));  // only touched during its scene
+    assert(!astro_chest_comes(0) && !astro_chest_comes(1) && astro_chest_comes(2) && astro_chest_comes(10) && !astro_chest_comes(16));
+}
+
 static void check_shot(void) {
     char bodies[3 * ASTRO_BODY] = {0};
     const unsigned stone[2] = { 0x20000, 0x241b1f }, fallen[2] = { 0x20000, 0x4001f }, bee[2] = { 0x1000, 0xd7a63fdf };
@@ -106,6 +111,7 @@ int main(int argc, char **argv) {
     check_look();
     check_low();
     check_apart();
+    check_chest();
     check_shot();
     check_pose();
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
