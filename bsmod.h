@@ -193,8 +193,9 @@ BS_API bool bs_hook_at(uint8_t *fn, const char *cls, const char *name, void *hoo
     int len = bs_relocate(fn, (uint64_t)fn, moved, &stolen, &why);
     if (!len) { bs_log("REFUSED %s.%s (rva %#lx): %s", cls, name, rva, why); return false; }
     void *stub = NULL;
-    if (sceKernelMmap(0, 0x4000, BS_RWX, 0x1000 | 0x2, -1, 0, &stub) < 0 || !stub ||
-        sceKernelMprotect(fn, stolen, BS_RWX) < 0) {
+    // Executable in a second step: a PS5 maps memory asked for as executable without it, and says nothing.
+    if (sceKernelMmap(0, 0x4000, BS_RWX & ~4, 0x1000 | 0x2, -1, 0, &stub) < 0 || !stub ||
+        sceKernelMprotect(stub, 0x4000, BS_RWX) < 0 || sceKernelMprotect(fn, stolen, BS_RWX) < 0) {
         bs_log("REFUSED %s.%s: no executable memory", cls, name);
         return false;
     }

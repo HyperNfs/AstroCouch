@@ -1,7 +1,7 @@
 // Astro Bot Rescue Mission without PSVR, so far: the game's own flat picture on the TV, no setup screens that need the camera,
 // no "headset removed" pause, and a camera that follows Astro in the levels. The right stick turns it, and looks around in the menus.
 // L3 + R3 glides between that camera and the player's seat; a level starts at the seat until Astro comes out. The gadget points where the camera looks: L2 = aim, also by tilting the
-// controller, and the camera glides to the VR view and back, R2 = shoot or launch the catapult, R1 = throw the hook, L1 = pull back, touchpad = also blows. Left and right on the D-pad lean, up nods.
+// controller, and the camera glides to the VR view and back, R2 = shoot or launch the catapult, R1 = throw the hook, L1 = pull back, touchpad = also blows. Left and right on the D-pad lean, up nods, and so does L2 with a flick of the controller.
 // SPDX-License-Identifier: GPL-3.0-only
 #define BS_NATIVE
 #define BS_LOADED() say_loaded()
@@ -13,7 +13,7 @@ static void say_loaded(void);
 #include <orbis/AudioIn.h>
 #include <orbis/Pad.h>
 
-BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x100);
+BSMOD("astro-novr", "Play Astro Bot Rescue Mission on the TV", "HyperNfs", 0x110);
 
 // The logo comes along in the plugin; the PS4's menu, which shows the notification, reads it from the disk.
 __asm__(".section .rodata\nastro_icon: .incbin \"art/icon.png\"\nastro_icon_end:\n.previous");
@@ -24,7 +24,10 @@ static void say_loaded(void) {
     bool there = fd >= 0 && (size_t)sceKernelWrite(fd, astro_icon, size) == size;
     if (fd >= 0) sceKernelClose(fd);
     if (!there) bs_log("logo not written: %#x", fd);
-    bs_send("AstroCouch Loaded!", there ? "/user/data/bsmods/astrocouch.png" : NULL);  // the same place, as the menu sees it
+    char text[40];
+    snprintf(text, sizeof(text), "AstroCouch v%x.%02x loaded!", g_pluginVersion >> 8, g_pluginVersion & 0xff);  // 0x107 is v1.07
+    bs_log("%s", text);
+    bs_send(text, there ? "/user/data/bsmods/astrocouch.png" : NULL);  // the same place, as the menu sees it
 }
 
 enum { FLAT = 2 };
@@ -183,6 +186,12 @@ static void *hk_draw_scene(void *answer, int view, int a, int b, int frame, char
 }
 
 static bool hk_head(char *head, bool newest) {
+    uint64_t back = (uint64_t)__builtin_return_address(0) - g_bs_text;
+    if (back == ASTRO_EYE_LATE || back == ASTRO_EYE_EARLY) {
+        char *space = *(char **)(g_bs_text + ASTRO_SPACE);
+        float scale = space ? BS_FIELD(float, head, 4) * BS_FIELD(float, space, 0x140) : 0;
+        BS_FIELD(float, head, ASTRO_EYE_NEAR - 0x140) = g_shared.following && scale > 0 ? fminf(ASTRO_NEAR / scale, ASTRO_NEAR_VR) : ASTRO_NEAR_VR;
+    }
     // Asked again while the picture is already being drawn, good for a real head. Here the camera may have moved on to the next picture.
     float at_first[2][4], used[2][4];
     memcpy(at_first, head + 0x10, 32);
@@ -291,6 +300,95 @@ static float chest_root(char *chest, float up[3]) {
     if (bone < 0) return 0;
     ((void *(*)(float *, void **, unsigned, unsigned, unsigned))(g_bs_text + ASTRO_BONE_AT))(m, &model, 0, 0, bone);
     return m[13];
+}
+
+// The game's own videos show a real head, so say which button that is here. An empty file remembers that the player knows.
+typedef struct { const char *knows, *text; AstroHint hint; bool asked; } Tip;
+static void give_tip(Tip *tip, const void *thing, bool done, float far) {
+    if (!g_in_level || tip->hint.known) return;
+    if (!tip->asked) {
+        tip->asked = true;
+        int fd = sceKernelOpen(tip->knows, 0, 0);
+        if (fd >= 0) { sceKernelClose(fd); tip->hint.known = true; return; }
+    }
+    if (astro_hint(&tip->hint, thing, done, far, sceKernelGetProcessTime())) {
+        bs_log("tip %d, %.2f m away: %s", tip->hint.told, far, tip->text);
+        bs_send(tip->text, "/user/data/bsmods/astrocouch.png");
+    }
+    if (tip->hint.known) {
+        bs_log("the player knows: %s", tip->text);
+        int fd = bs_create(tip->knows);
+        if (fd >= 0) sceKernelClose(fd);
+    }
+}
+
+// What the game does to a thing that the head touches, as of a player who headbutts it. way: where it flies, length 1.
+typedef struct { void *body, *pad; Four at, way, speed; float strength; } AstroHit;
+static void head_hits(char *thing, Four at, Four way) {
+    way[3] = 0;
+    AstroHit hit = { .at = at, .way = way, .speed = way * ASTRO_HEAD_SPEED, .strength = 1 };
+    ((void (*)(char *, AstroHit *))BS_FIELD(void *, BS_FIELD(char *, thing, 0), ASTRO_HIT))(thing, &hit);
+}
+static bool head_at(Four *at) {
+    char *player = BS_FIELD(char *, ((char *(*)(void))(g_bs_text + ASTRO_PICTURE))(), 0x48), *in = player ? BS_FIELD(char *, player, 8) : NULL;
+    if (in) *at = *(Four *)(in + 0xf0);
+    return in;
+}
+
+// Boards, and the beans in world 2-3: a nod breaks them from a little further away too. The head of someone who sits in front of a TV is not led to them by the eyes.
+static void nod_at(char *block, Four at) {
+    static uint64_t next;
+    Four head;
+    if (!g_shared.nodding || BS_FIELD(bool, block, ASTRO_BLOCK_BROKEN) || !head_at(&head)) return;
+    Four way = at - head;
+    float far = ac_len(way[0], way[1], way[2]);
+    bool hits = far < ASTRO_NOD_HITS;
+    uint64_t now = sceKernelGetProcessTime();
+    if (hits || (far < 3 && now > next)) {
+        next = now + 500000;
+        bs_log("headbutt: thing at %.2f %.2f %.2f, head at %.2f %.2f %.2f, %.2f m, %s, camera %s", at[0], at[1], at[2], head[0], head[1], head[2], far, hits ? "hit" : "too far", g_shared.following ? "behind Astro" : "at the seat");
+    }
+    if (hits) head_hits(block, at, far > 0.01f ? way / far : (Four){ 0, 1 });
+}
+
+static void hk_block(char *block, float dt) {
+    static Tip tip = { "/data/bsmods/astrocouch-headbutt-known", "Headbutt! Look at the block and press D-pad up, or hold L2 and flick the controller up." };
+    ((void (*)(char *, float))o_block)(block, dt);
+    if (!g_in_level || !BS_FIELD(bool, block, ASTRO_BLOCK_HEAD)) return;
+    Four at = ((Four (*)(char *))BS_FIELD(void *, BS_FIELD(char *, block, 0), ASTRO_CHEST_PLACE))(block);
+    nod_at(block, at);
+    if (tip.hint.known || BS_FIELD(bool, block, ASTRO_BLOCK_ASTRO)) return;
+    lock();
+    const float *seat = g_shared.seat, *eye = g_shared.at;
+    float far = ac_len(at[0] - seat[0], at[1] - seat[1], at[2] - seat[2]);
+    if (g_shared.following) far = fminf(far, ac_len(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]));
+    unlock();
+    give_tip(&tip, block, BS_FIELD(bool, block, ASTRO_BLOCK_BROKEN), far);
+}
+
+// A headbutt sends the ball back. The game does that itself when the two touch, but the ball may touch the rest of the head in the same frame and burst.
+static void bat_back(char *ball, char *body) {
+    static Tip tip = { "/data/bsmods/astrocouch-ball-known", "Headbutt the ball! Hold D-pad up while it flies at you.", { .block = &tip } };
+    if (!body || !BS_FIELD(uint16_t, body, 0x30) || BS_FIELD(int, body, 8) == -1) return;
+    Four head;
+    if (!head_at(&head)) return;
+    void **table = BS_FIELD(void **, ball, 0);
+    Four at = ((Four (*)(char *))table[ASTRO_CHEST_PLACE / 8])(ball), speed = ((Four (*)(char *))(g_bs_text + ASTRO_BALL_SPEED))(body);
+    if (!astro_bats((float *)&head, (float *)&at, (float *)&speed)) return;
+    give_tip(&tip, &tip, g_shared.nodding, 0);  // a ball that gets here without a headbutt: the next one comes soon
+    if (!g_shared.nodding) return;
+    head_hits(ball, at, -speed / ac_len(speed[0], speed[1], speed[2]));  // back where it came from: the game bends it only a few degrees towards the robot
+    bs_log("headbutt: ball at %.2f %.2f %.2f, head at %.2f %.2f %.2f, camera %s", at[0], at[1], at[2], head[0], head[1], head[2], g_shared.following ? "behind Astro" : "at the seat");
+}
+static void hk_ball(char *ball, float dt) {
+    if (!BS_FIELD(bool, ball, ASTRO_SOCCER_HELD) && BS_FIELD(int, ball, ASTRO_SOCCER_STATE) == 0) bat_back(ball, BS_FIELD(char *, ball, ASTRO_SOCCER_BODY));
+    ((void (*)(char *, float))o_ball)(ball, dt);
+}
+static void hk_cannonball(char *ball, float dt) {
+    char *settings = BS_FIELD(char *, ball, ASTRO_CANNON_SETTINGS);
+    if (settings) BS_FIELD(float, settings, 0xef0) = -1, BS_FIELD(float, settings, 0x1050) = 180;  // as for soccer balls: any touch does it
+    if (BS_FIELD(int, ball, ASTRO_CANNON_STATE) == 2) bat_back(ball, BS_FIELD(char *, ball, ASTRO_CANNON_BODY));
+    ((void (*)(char *, float))o_cannonball)(ball, dt);
 }
 
 // The chest stays where it slept, and the controller flies to it and back.
@@ -530,7 +628,7 @@ static unsigned g_answers;
 
 static void move_camera(char *app, uint64_t now) {
     static bool was, off;
-    static float yaw, pitch, zoom_at_one, lean, nod, low = ASTRO_LOW_SEEN, tilt, reach = 4;
+    static float yaw, pitch, zoom_at_one, lean, nod, flick = -1, low = ASTRO_LOW_SEEN, tilt, reach = 4;
     static uint64_t before, used_at;
     const unsigned both = ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3;
     bool pressed = (g_buttons & both) == both, followed = g_cam.behind;
@@ -543,7 +641,10 @@ static void move_camera(char *app, uint64_t now) {
     before = now;
     in.arena = g_arena;
     in.aiming = g_buttons & ORBIS_PAD_BUTTON_L2;
-    if (in.aiming) {
+    float flicked = flick;
+    flick = astro_flick(flick, in.aiming ? g_speed[0] : 0, in.dt);
+    if (flick > 0 && flicked <= 0) bs_log("headbutt by a flick, %.1f rad/s", g_speed[0]);
+    if (in.aiming && flick <= 0) {  // the flick itself must not turn the view away from what is to be hit
         in.tilt_x = g_speed[1] * in.dt;
         in.tilt_y = g_speed[0] * in.dt;
     }
@@ -586,8 +687,8 @@ static void move_camera(char *app, uint64_t now) {
     // shortcut: only the level counts, not enemies in front of it, so it points up to a few degrees low on those; cast at them too if shots miss
     reach += ((in.rings_seen ? fmaxf(ac_dist(in.rings, in.seat), 1) : g_cam.behind ? g_cam.reach : 4) - reach) * (1 - expf(-10 * in.dt));
     float lean_to = g_buttons & ORBIS_PAD_BUTTON_RIGHT ? 0.3f : g_buttons & ORBIS_PAD_BUTTON_LEFT ? -0.3f : 0;
-    lean += ac_clamp(lean_to - lean, -2 * in.dt, 2 * in.dt);
-    nod += ac_clamp((g_buttons & ORBIS_PAD_BUTTON_UP ? astro_nod_reach(g_cam.behind ? g_cam.eye_pitch : pitch) : 0) - nod, -2 * in.dt, 2 * in.dt);  // hits what hangs in front of the head
+    lean += ac_clamp(lean_to - lean, -ASTRO_HEAD_SPEED * in.dt, ASTRO_HEAD_SPEED * in.dt);
+    nod += ac_clamp((g_buttons & ORBIS_PAD_BUTTON_UP || flick > 0 ? astro_nod_reach(g_cam.behind ? g_cam.eye_pitch : pitch) : 0) - nod, -ASTRO_HEAD_SPEED * in.dt, ASTRO_HEAD_SPEED * in.dt);  // hits what hangs in front of the head
     if (g_chest_at && now - g_chest_at < 200000 && in.look_x == 0) g_cam.turn = ac_wrap(g_cam.turn + ac_wrap(g_chest_yaw - g_cam.turn) * ac_blend(in.dt, 0.6f));
     ac_step(&g_cam, &in);
     static float dot;

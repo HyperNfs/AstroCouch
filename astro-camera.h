@@ -10,7 +10,7 @@
 typedef struct { float x, y, z; } AcV;
 typedef struct { AcV from, to; float radius; } AcCast;  // a ball pushed through the level; the answer is how far it gets, 0 to 1
 enum { AC_LIFTS = 4 };  // how high the camera may go over a wall: not, or one to three steps
-enum { AC_GROUND, AC_WALL = 1, AC_OPEN = 5, AC_REACH = 13, AC_ROOM = 14, AC_CASTS = AC_ROOM + AC_LIFTS };
+enum { AC_GROUND, AC_WALL = 1, AC_OPEN = 5, AC_REACH = 13, AC_ROOM = 14, AC_AHEAD = AC_ROOM + AC_LIFTS, AC_CASTS = AC_AHEAD + 2 };
 
 typedef struct {
     float dt;                        // seconds since the last frame
@@ -35,7 +35,7 @@ typedef struct {
     float dark;     // 0 to 1: how black the picture is
     int casts; AcCast cast[AC_CASTS];  // to be answered with ac_answer before the next frame
     // what the casts found
-    bool has_floor; float floor, blocked, openness, reach;  // reach: metres to the level in the middle of the picture
+    bool has_floor; float floor, blocked, ahead, openness, reach;  // reach: metres to the level in the middle of the picture
     // The picture itself: the camera behind Astro (at, yaw, pitch, zoom), or on its way to the seat and back.
     AcV eye; float eye_yaw, eye_pitch, eye_zoom;
     bool behind;         // false: the player's seat is used, and the player looks around there
@@ -44,6 +44,7 @@ typedef struct {
     // inside
     float seen_for, gone_for, mounted_for;
     AcV hero, velocity, pivot, orbited;
+    float turn_was, turn_speed;  // how fast the camera goes around Astro
     float turn, tilt, radius, intrusion, intrusion_speed, free_for, look_in_x, look_in_y, turn_in, idle_for, rest_from, rested, extra;
     float room[AC_LIFTS], lift, lift_speed, lower_for;  // the share of the way that is free at each height, and how far up the camera is
     int lifted;
@@ -66,6 +67,9 @@ typedef struct {
 #define AC_PITCH_BOSS (10 * AC_DEG)  // bosses are tall
 #define AC_BOSS_ZOOM 0.8504f  // at the seat in a boss room: 76 degrees high instead of 67.2, so the boss and Astro both fit
 #define AC_NEAREST (0.9f * AC_UNIT)  // no wall pulls the camera closer to Astro than this
+#define AC_TIGHT (0.25f * AC_UNIT)  // but when it would be behind the wall there, up to this
+#define AC_GAP 0.1f  // metres to keep from a wall, or its near side is cut open
+#define AC_EARLY 0.3f  // seconds: a wall the camera is turning into counts this much before it gets there
 #define AC_LIFT_STEP (18 * AC_DEG)
 #define AC_AIM_IN 0.6f    // seconds to glide to the seat, and back
 #define AC_AIM_BACK 0.6f
@@ -109,6 +113,7 @@ static inline void ac_answer(AstroCam *c, const AcCast *sent, const float *hit, 
         else second = fminf(second, hit[i]);
     }
     c->blocked = 1 - second;
+    c->ahead = 1 - fminf(hit[AC_AHEAD], hit[AC_AHEAD + 1]);
     for (int i = 0; i < AC_LIFTS; i++) c->room[i] = hit[AC_ROOM + i];
     c->openness = 0;
     for (int i = AC_OPEN; i < AC_REACH; i++) c->openness += hit[i] / (AC_REACH - AC_OPEN);
@@ -240,17 +245,27 @@ static inline void ac_walls(AstroCam *c, const AcIn *in) {
     int best = 0;
     float worth = 0;
     for (int i = 0; i < AC_LIFTS && c->tilt > 0 && c->room[0] < (c->lifted ? 0.8f : 0.7f); i++) {
-        float w = fminf(c->room[i], 0.7f) - 0.05f * i + (i == c->lifted ? 0.06f : 0);  // no higher than needed, and no back and forth
+        float dear = fminf(1, c->room[0] / 0.5f);  // right at a wall every bit counts: only looking down from above works there
+        float w = fminf(c->room[i], 0.7f) - dear * 0.05f * i + (i == c->lifted ? dear * 0.06f : 0);  // no higher than needed, and no back and forth
         if (w > worth) best = i, worth = w;
     }
     c->lower_for = best < c->lifted ? c->lower_for + dt : 0;
     if (best > c->lifted || c->lower_for > 0.4f) c->lifted = best;
     c->lift = ac_spring(c->lift, &c->lift_speed, ac_lift(c, c->lifted), ac_lift(c, c->lifted) < c->lift ? 0.55f : 0.3f, dt);
 
-    float needed = fminf(c->radius * c->blocked, fmaxf(0, c->radius - AC_NEAREST));
+    // Soft means late, and late is inside the wall: so it starts before the wall is there.
+    if (dt > 0) c->turn_speed = ac_mix(c->turn_speed, ac_clamp(ac_wrap(c->turn - c->turn_was) / dt, -4, 4), ac_blend(dt, 0.05f));
+    c->turn_was = c->turn;
+    float needed = fminf(c->radius * fmaxf(c->blocked, c->ahead), fmaxf(0, c->radius - AC_NEAREST));
+    const float was = c->intrusion;
     c->free_for = needed > c->intrusion - 0.02f ? 0 : c->free_for + dt;
     if (c->free_for == 0) c->intrusion = ac_spring(c->intrusion, &c->intrusion_speed, needed, 0.16f, dt);
     else c->intrusion = ac_spring(c->intrusion, &c->intrusion_speed, c->free_for < 0.25f ? c->intrusion : needed, 0.5f, dt);
+    // What is still too far out goes in, in a narrow place also closer to Astro: better close than behind the wall. At 1 m/s, as rising may
+    // solve it; what will be missing up there too at 3 m/s.
+    float most = fminf(c->radius * c->blocked + (c->blocked > 0 ? AC_GAP : 0), fmaxf(0, c->radius - AC_TIGHT)), room = c->room[c->lifted];
+    if (c->intrusion < most) c->intrusion = fminf(most, c->intrusion + 1 * dt);
+    if (room < 1) c->intrusion = fmaxf(c->intrusion, fminf(fminf(most, c->radius * (1 - room) + AC_GAP), was + 3 * dt));
     c->intrusion = ac_clamp(c->intrusion, 0, c->radius);
     const float a = 4 * AC_DEG, u = 2.25f * AC_DEG, length = c->radius / (cosf(a) * cosf(u));
     for (int i = 0; i < 4; i++) {
@@ -268,6 +283,11 @@ static inline void ac_walls(AstroCam *c, const AcIn *in) {
         AcV way = ac_back(c->turn, c->tilt + ac_lift(c, i));
         ac_cast(c, c->orbited, (AcV){ c->orbited.x + way.x * c->radius, c->orbited.y + way.y * c->radius, c->orbited.z + way.z * c->radius });
     }
+    for (int i = 1; i <= 2; i++) {
+        float soon = AC_EARLY * i / 2;
+        AcV way = ac_back(c->turn + c->turn_speed * soon, c->tilt + c->lift), then = { c->orbited.x + c->velocity.x * soon, c->orbited.y, c->orbited.z + c->velocity.z * soon };
+        ac_cast(c, c->orbited, (AcV){ then.x + way.x * c->radius, then.y + way.y * c->radius, then.z + way.z * c->radius });
+    }
 }
 
 static inline void ac_behind(AstroCam *c, const AcIn *in) {
@@ -278,7 +298,8 @@ static inline void ac_behind(AstroCam *c, const AcIn *in) {
         c->turn = c->brought_back ? in->seat_yaw : atan2f(-(in->hero.x - c->at.x), -(in->hero.z - c->at.z));
         c->tilt = in->arena ? AC_PITCH_BOSS : AC_PITCH_REST;
         c->ground = c->stood = in->hero.y;
-        c->intrusion = c->intrusion_speed = c->free_for = c->lift = c->lift_speed = c->lower_for = c->look_in_x = c->look_in_y = c->turn_in = c->idle_for = c->mounted_for = 0;
+        c->turn_was = c->turn;
+        c->turn_speed = c->ahead = c->intrusion = c->intrusion_speed = c->free_for = c->lift = c->lift_speed = c->lower_for = c->look_in_x = c->look_in_y = c->turn_in = c->idle_for = c->mounted_for = 0;
         c->lifted = 0;
         for (int i = 0; i < AC_LIFTS; i++) c->room[i] = 1;
         c->blocked = c->across_for = c->along_for = c->fallen_for = c->lost_for = 0;

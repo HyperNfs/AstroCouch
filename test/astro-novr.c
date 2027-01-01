@@ -68,6 +68,25 @@ static void check_bot_target(void) {
     assert(fabsf(seat[0] + to[0] - 7) < 1e-4f && fabsf(seat[1] + to[1] - 3.1f) < 1e-4f && fabsf(seat[2] + to[2] + 39.6f) < 1e-4f);
 }
 
+static void check_hint(void) {
+    AstroHint h = {0};
+    const int a = 0, b = 0;
+    const uint64_t minute = 60000000;
+    assert(!astro_hint(&h, &a, false, 5, 1) && !astro_hint(&h, &b, true, 1, 1) && !h.known);       // far away; and one that was broken already
+    assert(astro_hint(&h, &a, false, 1.5f, 2) && !astro_hint(&h, &a, false, 1.5f, minute));         // once, then quiet for a minute
+    assert(astro_hint(&h, &a, false, 1, 2 * minute) && astro_hint(&h, &a, false, 1, 4 * minute) && !astro_hint(&h, &a, false, 1, 9 * minute));  // three times
+    h = (AstroHint){0};
+    assert(astro_hint(&h, &a, false, 1, 1) && !astro_hint(&h, &b, true, 1, 2) && !h.known);
+    assert(!astro_hint(&h, &a, true, 9, 3) && h.known && !astro_hint(&h, &b, false, 1, 9 * minute));  // broke it: never again
+    AstroHint ball = { .block = &a };  // all balls count as one thing: a headbutt at the very first one is enough
+    assert(!astro_hint(&ball, &a, true, 0, 1) && ball.known && !astro_hint(&ball, &a, false, 0, minute));
+}
+static void check_bats(void) {
+    const float head[3] = { 0, 2, 0 }, near[3] = { 0, 2, -1 }, far[3] = { 0, 2, -2 }, comes[3] = { 0, 0, 15 }, goes[3] = { 0, 0, -15 }, still[3] = {0};
+    assert(astro_bats(head, near, comes) && !astro_bats(head, far, comes));
+    assert(!astro_bats(head, near, goes) && !astro_bats(head, near, still));  // once sent back it is not hit again
+    assert(ASTRO_HEAD_SPEED > 2.4f);                                          // fast enough to shake everything off
+}
 static void check_chest(void) {
     const int large[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16 }, small[] = { 0, 1, 2, 11, 12, 14, 16 };  // as the game goes through them
     for (int i = 1; i < 12; i++) assert(astro_chest_stays(large[i - 1], large[i]));  // from waking up to the end
@@ -137,10 +156,23 @@ int main(int argc, char **argv) {
     float by[3];                                        // headbutts: level ones stay level and as before, looking up they go up and further
     astro_nod(0, -0.4f, astro_nod_reach(-0.4f), by); assert(fabsf(by[2] + 0.4f) < 1e-5f && by[1] == 0);
     astro_nod(0, 1.4f, astro_nod_reach(1.4f), by); assert(by[1] > 0.8f && by[1] < 1 && by[2] > -0.2f);
+    float flick = -1;
+    int head_out = 0, times = 0;
+    for (int i = 0; i < 60; i++) flick = astro_flick(flick, 3, 1 / 60.f);       // calm aiming, or a flick down: nothing
+    for (int i = 0; i < 60; i++) flick = astro_flick(flick, -20, 1 / 60.f);
+    assert(flick <= 0);
+    for (int i = 0; i < 180; i++) {                                             // shaken for three seconds: the head goes out and back each time
+        float was = flick;
+        flick = astro_flick(flick, 12 * sinf(i * 0.3f), 1 / 60.f);
+        head_out += flick > 0; times += flick > 0 && was <= 0;
+    }
+    assert(times >= 3 && times <= 4 && head_out < 120);
     check_look();
     check_low();
     check_apart();
     check_chest();
+    check_hint();
+    check_bats();
     check_bot_target();
     check_in_level();
     check_private();
@@ -160,7 +192,19 @@ int main(int argc, char **argv) {
     printf("  %s: %d bytes\n", #name, stolen);
     ASTRO_HOOKS(X)
 #undef X
+    // a block's table: its update is the one we hook, and a head's hit really is its own code, which asks for nothing but VrHeroAttackable
+    uint64_t update, hit;
+    const uint8_t asks[] = { 0x80, 0xbb, 0xe0, 0x25, 0, 0, 0 };
+    assert(!fseek(f, 0x4000 + 0x168d5b8 + 0x40, SEEK_SET) && fread(&update, 8, 1, f) && update == 0x393830);
+    assert(!fseek(f, 0x4000 + 0x168d5b8 + ASTRO_HIT, SEEK_SET) && fread(&hit, 8, 1, f) && hit == 0x396cc0);
+    assert(ASTRO_BLOCK_HEAD == 0x25e0 && !fseek(f, 0x4000 + 0x396cf4, SEEK_SET) && fread(code, 7, 1, f) && !memcmp(code, asks, 7));
     int to;  // the flat picture's code really calls draw_scene there
+    for (int i = 0; i < 2; i++) {  // and the picture's camera the head hook
+        unsigned after = i ? ASTRO_EYE_EARLY : ASTRO_EYE_LATE;
+        assert(!fseek(f, 0x4000 + after - 5, SEEK_SET) && fgetc(f) == 0xe8 && fread(&to, 4, 1, f) && after + to == 0xcc8980);
+    }
+    float near;  // what that camera is made with
+    assert(!fseek(f, 0x4000 + 0xbacd95, SEEK_SET) && fgetc(f) == 0xc7 && fgetc(f) == 0x43 && fgetc(f) == ASTRO_EYE_NEAR && fread(&near, 4, 1, f) && near == ASTRO_NEAR_VR);
     assert(!fseek(f, 0x4000 + ASTRO_FLAT_SCENE - 5, SEEK_SET) && fgetc(f) == 0xe8 && fread(&to, 4, 1, f) && ASTRO_FLAT_SCENE + to == 0xf7e290);
     // tearing: the level is drawn into the commands at +0x48 of this thread's list, and that list is sent (table +0x20) before the main one with the swap
     const uint8_t commands[] = { 0x4c, 0x8b, 0x78, ASTRO_LIST_COMMANDS }, sent[] = { 0xff, 0x50, 0x20 };

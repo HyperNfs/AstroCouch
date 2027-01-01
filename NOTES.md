@@ -401,3 +401,97 @@ Read in the code, not yet seen running:
   The follow camera stands in the robot's head (Astro 1.8 m ahead of the seat, camera 1.9 m behind Astro), so coop_view swings it 0.9 m aside and back, over the robot's shoulder; two balls check for walls, left shoulder if the right is blocked.
 Open until a run: does the second user's pad get opened by the game (log "the game reads pad"), 60 fps with three views, what the TV shows of the robot, falls (cut, no fade), catapult at a level's end.
 First test: headset on, one pad: TV has to show the camera behind Astro, right stick turns it. Second test: second user signed in.
+
+## PS5 (started 2026-12-31)
+Tester report 2027-01-01: this build (sha256 6ba2f52d..., released as astrocouch-ps5.prx) works on a PS5. Firmware and loader not known yet; no log seen.
+Second report the same day: half an hour, works as expected, no crash. One fault: turning the camera sometimes shows what is behind a wall.
+Measured in the made-up level: ours, since the soft camera of 0x01d. At full stick it went up to 0.17 m into a wall, 0.3 to 2.5 s long (narrow corridor).
+0x101 (not run yet): two more balls look 0.15 and 0.3 s ahead of the turn and of Astro's walk; what is still too far out goes in at 1 m/s, up to 0.54 m
+instead of 0.81 m from him, and it keeps 0.1 m from walls. Left over: a wall Astro walks behind suddenly, 0.17 m for 0.2 s (was 0.25 m).
+The PS5 plays the PS4 game; nexHEN loads the same .prx and calls plugin_load before the game's entry. Checked against OrbiSkate's PS5 notes:
+- sceKernelMmap with read, write, execute silently drops execute there. bs_hook_at now maps read and write, then sceKernelMprotect. Same path on PS4.
+- The headset and PS Camera stay closed in this plugin, so PSVR and the camera adapter should not matter. Whether the PS5 starts the game without them: unknown.
+- Unknown too: the DualSense, the picture mode, the crash report's register layout.
+- nexHEN issue 193 (open): autoloaded plugins panic the kernel at game start on 14.42.
+
+## Other versions (asked for 2027-01-01, not started)
+- Nothing in the mod looks at the title id; `mod_start` only looks for a text at ASTRO_MARK. So the US game (CUSA12431) 1.04 may work as it is, with its own
+  section in plugins.ini, if its eboot is the same. Not known: AstroQuest issue 35 says its fixes work there, without the log line that would prove it. If not the same, the mod refuses and changes nothing.
+- 1.00 (the disc) and 1.03: every place in astro-novr.h has to be found again, and that needs the decrypted eboot of each. AstroQuest's `known_title_builds.h` (GPL-2.0-or-later)
+  has a few for 1.00, such as the main game object 0x2dff9b8 and the tracking manager 0x2e025a8; it says each part moved by an amount of its own.
+- Further title ids named by Ghost-VR: CUSA13610, CUSA14802. Versions not known.
+
+## The camera inside rocks (0x102, 2027-01-01, not run on a console yet)
+
+A PS5 tester's two videos (canyon level, 0x100 and 0x101): next to a tall rock the camera stands in or behind it.
+- Main cause, ours: with about 0.1 m between Astro and the rock the camera stayed 0.54 m out (0x101; 0.81 before), and did not rise, because the
+  little room that rising adds counted less than its price. Now it rises when there is no room, and comes to 0.23 m if that is not enough.
+  Made-up rocks, Astro always close to them: in the rock 22 -> 4 % of the time, Astro hidden at most 8.5 -> 0.55 s. Ledges: hidden 15 -> 5 %, 7.8 -> 1.4 s.
+- The game's ball cast, read in the code (triangle test 0xe3ce00 also run in qemu): meshes stop a ball only from their outer side, so one that
+  starts inside a rock flies out freely; one that starts touching is stopped at 0, whichever way it goes. Starting the balls at Astro instead
+  of the trailing point was tried and left out: that point is in or at a rock only 0.05 % of the time.
+- Kinds: scenery (art_bg, 0x5ecda0) is 0x10 and answers our balls, unless HitOther is off in the level file (walls out of reach, 74 in forest_castle):
+  its mask is then 0 apart from the heroes, and no ball can find it. invisible_collision (0x4e9110) is 0x200000, or 0x10 with HitAll or EnemyFloor.
+  0x1000 enemies and moving things, 0x800 breakable, 0x40000 loose things. The camera flies through those.
+- Up to 0x109 a log line "walls:" showed all of it once a second. 0x110 is without it.
+
+## L2 + flick up (0x103, 2027-01-01, not run on a console yet)
+
+The PS5 tester did not find the headbutt: the game's video shows the real head, and they tried L2 and shaking the controller up. That now works
+(astro_flick): 5 rad/s upwards while L2 is held, 0.5 s out, 0.3 s back. Tilting does not turn the view while it is out. Each flick is logged, with the speed when it was noticed.
+
+## The headbutt hint (0x104, 2027-01-01, not run on a console yet)
+
+A notification at a thing that only the head can break (VrHeroAttackable without TvHeroAttackable, e.g. the headbuttboards), within 2 m of the
+seat or the camera: three times at most per start, a minute apart, never again once one was broken (/data/bsmods/astrocouch-headbutt-known, delete
+it to see the hint again). MupBreakableObject: table 0x168d5a8, update 0x393830 (object, dt), settings at +0x1e20.
+To check on a console: is the block's place in the same metres as the seat? The log line "headbutt hint" has both the place and the distance.
+
+## Balls sent back by the head, and things stuck to the face (0x105, 2027-01-01, not run on a console yet)
+
+The PS5 tester could not finish level 2-2: the soccer robot's ball reached the face and was gone, with D-pad up. Read from the code:
+- Player 0xa5f2d0 goes through what the headbutt body (player +0x3e0, kind 0x200, touches 0x104180f, radius 0.22) touches and calls slot +0x300 of the thing,
+  for the ball 0x8aa6b0. That needs our SuccessVelocityHmd -1 only, so any call works; the throw-back (0x8a9940) was run in an emulator and lands 0.02 m from the robot.
+- So that call does not come. Likely, not proven: the ball comes with 15 m/s, 0.25 m a frame, and touches the rest of the head (+0x3d8) in the same frame.
+  The cannonball's own code (0x221a20) waits two frames there, the soccer ball's does not seem to.
+- Now: while the head nods, a ball that comes closer than 1.5 m gets that call from us, just before its own update (bat_back). It is sent back along its own way,
+  because the game bends it only 5 degrees towards the robot: 10 degrees off already misses by 1 m. Log: "headbutt: ball at".
+- Cannon traps (0x222e90) use the same throw-back with SuccessAngleHmd 15; now any touch, as for the soccer robots.
+- Shaking off: enemies on the face let go when the head moves faster than 2.4 (bird boss, inflate enemy), 2.0 (rope boss), 1.01 (shark boss), 1.0 (bats).
+  Ours moved with 2, now 3 (ASTRO_HEAD_SPEED), so D-pad left, right or up does it.
+- Table slots: the object's pointer is 0x10 behind the table's start, so update is +0x40, place +0x58, hit by a head +0x300.
+Not checked: the headbutt in the credits' bonus game (0.15 m/s; our D-pad moves the head only in levels), pole enemies (HmdHeadbuttRadius).
+
+## Rocks cut open beside the camera (0x106, 2027-01-01, not run on a console yet)
+
+The tester's third video (beach, Astro standing at a rock) shows 0x102 or later running (the camera comes to about 0.25 m), and still rocks one sees through.
+- Cause: the picture's camera draws nothing nearer than 0.09 (camera +0x20, made in 0xbacd20, times the seat's scale; used at 0xbadcda). At the picture's
+  corners that is 0.14 m. The camera's ball keeps a wall beside it only 0.045 m away, so the wall was cut open. Fine for a real head, not for this camera.
+- Now 0.025 in the level's metres while following, set in the head hook when the picture's camera asks (return places 0xbad45c, 0xbad4e7); 0.09 at the seat.
+- Made-up rocks, something cut open: Astro running along them 12.6 -> 3.5 % of the time, standing at them 13.4 -> 1.8 %. The rest is the camera truly in the rock for a moment.
+- To watch on a console: flicker on far away things. The depth gets about 3.6 times coarser with the nearer start. If so, raise ASTRO_NEAR, or use it only near walls.
+
+0x107: the start message and the log say the version, "AstroCouch v1.07 loaded!", so a tester sees which build runs.
+
+## The tester's run with 0x107 on a PS5 (2027-01-01) and a popup for balls (0x108, not run yet)
+
+- Works there: the ball in 2-2, with L2 and D-pad up held, with L2 and D-pad up pressed once, and from the seat (L3 + R3) with D-pad up. The start message shows the version.
+- The headbutt popup came at a block halfway through 2-2, as made, and nothing at the ball at the end. Now a ball that comes within 1.5 m without a headbutt brings its own popup, same rules
+  (three times at most per start, a minute apart, never again after the first ball sent back: /data/bsmods/astrocouch-ball-known). Cannon traps count as balls too.
+- The black face with blue eyes at the picture's bottom in his video (at the end) is the game's moving platform with the yellow rollers, not a fault.
+
+## The beans in world 2-3 (0x109, 2027-01-01, not run on a console yet)
+
+The tester: two "flowers" in 2-3, the headbutt works on the first and not on the second; the controller looks too close to it.
+- World 2 is beanstalk, sea_whale_split1, giant_1, mine_coaster_04. giant_1 has two beans on a stalk (breakable_object_bean01 / bean02, the game's own video is mup_prompt_head_butt_bean).
+- Same stalk, so their places can be compared: bean 1 about 0.1 m right of the middle, bean 2 0.1 to 0.35 m left, both 0.4 to 0.5 m ahead and as high. Not the cause by itself. Cause not found.
+- What a head does to a breakable thing (0x396cc0) asks only for VrHeroAttackable: no speed, no angle. So on the second one the touch does not come.
+- Now: while the head nods, every thing with VrHeroAttackable within 1 m (ASTRO_NOD_HITS) of it gets that call from us (nod_at). Log: "headbutt: thing at ..", also with "too far" up to 3 m.
+- Video of the tester (first bean, replayed; version not shown): at 0:47 and 1:05 the picture goes through the bean and it stays whole. So the head gets there, and the game does not notice the touch. The first bean fails now and then too, not only the second. 0x109 does not need that touch.
+
+## The release build (0x110, 2027-01-01)
+
+- The same as 0x109 without the "walls:" log line.
+- The tester on the PS5 (firmware 7.00) with 0x109: both beans in 2-3 break, the rocks no longer cover the picture and Astro stays in view. Their word: "stable enough to call it PS5 ready". Not played to the end yet.
+- On a PS4 Slim, firmware 12.02, by another tester (2027-01-02): starts and plays without a headset, aiming, gadgets, headbutt, catapult and the switch of view work, no crash. In some places the
+  camera still sees through walls.

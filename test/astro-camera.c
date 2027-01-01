@@ -27,6 +27,8 @@ static void run(AstroCam *c, AcIn *in, float seconds, AcV speed) {
 }
 
 int main(void) {
+    float half = tanf(30 * AC_DEG), corner = ASTRO_NEAR * ac_len(1, half, half * 16 / 9);
+    assert(corner < 0.05f * AC_UNIT);  // no wall the camera's ball slides along reaches into the picture's cut, at its widest
     const AcV still = {0, 0, 0};
     AstroCam c = { .zoom = 1 };
     AcIn in = { .hero = {0, -1, -3}, .seat = {0, 0, 0} };
@@ -47,6 +49,23 @@ int main(void) {
     assert(c.pitch > 0.2f);
     in.move_y = 1; run(&c, &in, 4, (AcV){1, 0, 0}); in.move_y = 0;  // running on, it comes back to rest
     assert(c.pitch < -0.1f && ac_dist(c.at, c.hero) < 4);
+
+    AstroCam round = { .zoom = 1 };                               // once around with a wall 0.6 m behind Astro: never behind the wall
+    AcIn ri = { .seen = true, .hero = {0, -1, -3} };
+    run(&round, &ri, 5, still);
+    g_wall = ri.hero.z + 0.6f;
+    run(&round, &ri, 2, still);
+    ri.look_x = 1;
+    float past = -9;
+    for (int i = 0; i < 480; i++) { run(&round, &ri, 1 / 60.0f, still); past = fmaxf(past, round.at.z - g_wall); }
+    printf("once around at a wall: at best %.2f m from it\n", -past);
+    assert(past < -0.05f);
+    g_wall = ri.hero.z + 0.2f;                                 // the same right at the wall, where only looking down from above fits: out of it within half a second
+    float behind = 0, longest = 0;
+    for (int i = 0; i < 960; i++) { run(&round, &ri, 1 / 60.0f, still); behind = round.at.z > g_wall ? behind + 1 / 60.0f : 0; longest = fmaxf(longest, behind); }
+    printf("once around right at a wall: at most %.2f s behind it\n", longest);
+    assert(longest < 0.5f);
+    g_wall = 1e9f;
 
     AstroCam j = { .zoom = 1 };
     AcIn ji = { .seen = true, .hero = {0, -1, -3} };

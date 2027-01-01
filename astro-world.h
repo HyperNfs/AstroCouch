@@ -81,16 +81,16 @@ static int find_hero(const char *library, unsigned hand, bool ours, float scale,
 typedef struct __attribute__((aligned(16))) { float from[4], to[4], radius; unsigned is, touches; } BallQuestion;
 typedef struct __attribute__((aligned(16))) { uint8_t hit, a[0x33]; float how_far; uint8_t b[0x48]; } BallAnswer;
 
+static float push_ball(char *world, const AcCast *c, unsigned touches) {
+    BallQuestion q = { { c->from.x, c->from.y, c->from.z, 0 }, { c->to.x, c->to.y, c->to.z, 0 }, c->radius, 0x80000000, touches };
+    BallAnswer a;
+    memset(&a, 0, sizeof(a));
+    a.how_far = 1;
+    ((void *(*)(BallAnswer *, char *, const BallQuestion *))(g_bs_text + ASTRO_BALL_CAST))(&a, world, &q);
+    return a.hit ? ac_clamp(a.how_far, 0, 1) : 1;
+}
 static void push_balls(char *world, const AcCast *cast, int n, float *hit) {
-    for (int i = 0; i < n; i++) {
-        const AcCast *c = &cast[i];
-        BallQuestion q = { { c->from.x, c->from.y, c->from.z, 0 }, { c->to.x, c->to.y, c->to.z, 0 }, c->radius, 0x80000000, 0x10 };  // 0x10 = the level itself
-        BallAnswer a;
-        memset(&a, 0, sizeof(a));
-        a.how_far = 1;
-        ((void *(*)(BallAnswer *, char *, const BallQuestion *))(g_bs_text + ASTRO_BALL_CAST))(&a, world, &q);
-        hit[i] = a.hit ? ac_clamp(a.how_far, 0, 1) : 1;
-    }
+    for (int i = 0; i < n; i++) hit[i] = push_ball(world, &cast[i], 0x10);  // 0x10 = the level itself
 }
 
 static void replace_call(unsigned slot, void *with, const char *what) {

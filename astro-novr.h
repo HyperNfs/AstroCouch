@@ -24,15 +24,29 @@
     X(0x5f06f0, controller)   /* every frame in a level: the controller in the picture and the gadget on it */ \
     X(0xb99720, run_step)     /* does one step of the game's whole run, to its end, and gives the next one */ \
     X(0x46f980, chest)        /* every frame, a gadget chest: the scene when Astro opens it */ \
+    X(0x393830, block)        /* every frame, a thing that can be broken */ \
+    X(0x8a7130, ball)         /* every frame, a soccer robot's ball */ \
+    X(0x221a20, cannonball)   /* every frame, a cannon trap's ball */ \
     X(0xf70480, brightness)   /* sets how much the TV output is brightened, 0.1 to 2; recordings are made before that */ \
     X(0xf7e290, draw_scene)   /* draws a scene, on the TV straight into the picture the TV shows next */
 #define ASTRO_RUN_STEP 0x2460      // in the run: 2 title, 3 and 4 planets, 5 flies to a level, 6 shows it, 7 played, 8 result, 9 back to the planets, 10 and 11 pause
+#define ASTRO_BLOCK_ASTRO 0x2540   // in a thing that can be broken: Astro can (TvHeroAttackable), bool
+#define ASTRO_BLOCK_HEAD 0x25e0    // the player's head can (VrHeroAttackable)
+#define ASTRO_BLOCK_BROKEN 0x35c8  // it is broken
+#define ASTRO_HIT 0x300            // in the table of a ball or a block: (it, AstroHit) a head hit it: it flies back to a robot, or breaks
+#define ASTRO_BALL_SPEED 0xca5fe0  // (body) -> its speed, 4 floats
+#define ASTRO_SOCCER_BODY 0x2ae8   // in a soccer ball: -> its body
+#define ASTRO_SOCCER_HELD 0x2a60   // not thrown yet, bool
+#define ASTRO_SOCCER_STATE 0x2b08  // 0 = thrown, 1 = flies back after a hit
+#define ASTRO_CANNON_BODY 0x1e60   // in a cannonball: -> its body
+#define ASTRO_CANNON_STATE 0x1e58  // 2 = flies, 3 = flies back after a hit, 4 = done
+#define ASTRO_CANNON_SETTINGS 0x1ff0 // -> its settings: +0xef0 SuccessVelocityHmd, +0x1050 SuccessAngleHmd
 #define ASTRO_CHEST_STATE 0x20c8   // in a chest: 0 = asleep, 1 wakes up, 2 flies to the player, 3 and 4 wait for the controller, 5 to 9 hold it and give the gadget, 10 let go; 11 to 14: a small chest, 16 = done
 #define ASTRO_CHEST_FROM 0x20d0    // where it was when it woke up, 4 floats
 #define ASTRO_CHEST_TURN 0x20e0    // how it was turned when it began to fly
 #define ASTRO_CHEST_AT 0x70        // in its table: (chest, place)
 #define ASTRO_CHEST_TURNED 0x78    // (chest, turn)
-#define ASTRO_CHEST_PLACE 0x58     // (chest) -> its place
+#define ASTRO_CHEST_PLACE 0x58     // (chest) -> its place; the same for a block
 #define ASTRO_CHEST_TURN_NOW 0x68  // (where to, chest): its turn
 #define ASTRO_CHEST_MODEL 8        // in it: -> +0x80: its model
 #define ASTRO_BONE 0xbc9260        // (address of the model, 0, 0, name as FNV-1a) -> number of the bone, -1 = none
@@ -82,6 +96,11 @@
 #define ASTRO_HMD_INFO 0x17112b0   // where it keeps the address of sceHmdGetDeviceInformation; the first number of the answer: 0 = a headset is there
 #define ASTRO_MIC_READ 0x1711500   // where it keeps the address of sceAudioInInput: 256 samples of 16 bits at 16000 Hz, one channel
 #define ASTRO_PLAYER_HEAD 0xa5d914 // where the player's own code goes on after the head hook
+#define ASTRO_EYE_LATE 0xbad45c    // where the code that makes the picture's camera goes on after the head hook: when drawing,
+#define ASTRO_EYE_EARLY 0xbad4e7   // and before. The head is at +0x140 of that camera
+#define ASTRO_EYE_NEAR 0x20        // in that camera: nothing nearer than this is drawn; in the seat's metres, 0.09 is the game's own
+#define ASTRO_NEAR_VR 0.09f
+#define ASTRO_NEAR 0.025f          // in the level's metres, behind Astro: a wall beside the camera must not be cut open, and the camera's ball keeps it 0.045 away
 #define ASTRO_SPACE 0x2ecff88      // -> +0x140: the size of the headset's space
 // Places below from ps-river (https://github.com/sormy/ps-river, GPL-2.0-or-later), checked in the game's code
 #define ASTRO_GAME 0x2ecfe38       // -> +0x10: the room's world -> +8: inside -> +0x58: units a metre, +0x20: library -> +0x1a0: count, +0x1a8: bodies
@@ -136,6 +155,33 @@ static inline float astro_nod_reach(float pitch) { return 0.4f + 0.5f * fmaxf(0,
 static inline void astro_nod(float yaw, float pitch, float much, float by[3]) {
     float up = fmaxf(0, pitch);
     by[0] = -sinf(yaw) * cosf(up) * much; by[1] = sinf(up) * much; by[2] = -cosf(yaw) * cosf(up) * much;
+}
+
+// L2 and a quick flick of the controller's front upwards is a headbutt too. left: seconds it still lasts, below 0 the head goes back first.
+// shortcut: 5 radians a second (290 degrees) is a guess, change it if calm aiming sets it off or people have to shake hard
+static inline float astro_flick(float left, float up, float dt) { return left > -0.3f ? left - dt : up > 5 ? 0.5f : left; }
+
+// How fast the head leans and nods, metres a second. Things stuck to the face let go at 2.4 (MinHeadShakeSpeedForDetach), balls and bees want 0.3.
+#define ASTRO_HEAD_SPEED 3
+// A nod breaks a thing this near to the head, in metres. The game wants them to touch: 0.3 or so.
+#define ASTRO_NOD_HITS 1.0f
+// Does a headbutt reach the ball that flies at the head? It comes with 15 metres a second, 0.25 a frame, so it is caught a good way before it is there.
+static inline bool astro_bats(const float head[3], const float ball[3], const float speed[3]) {
+    float to[3] = { head[0] - ball[0], head[1] - ball[1], head[2] - ball[2] };
+    return to[0] * to[0] + to[1] * to[1] + to[2] * to[2] < 1.5f * 1.5f && to[0] * speed[0] + to[1] * speed[1] + to[2] * speed[2] > 0;
+}
+
+// Tells the player about the headbutt at a block that only the head can break: three times at most, not twice in a minute, and never again
+// once one was broken. far: metres to it; now: microseconds.
+typedef struct { const void *block; int told; uint64_t next; bool known; } AstroHint;
+static inline bool astro_hint(AstroHint *h, const void *block, bool broken, float far, uint64_t now) {
+    if (broken && h->block == block) h->known = true;
+    if (broken || h->known || far > 2) return false;
+    h->block = block;
+    if (h->told == 3 || now < h->next) return false;
+    h->told++;
+    h->next = now + 60000000;
+    return true;
 }
 
 // Turning by yaw (left) and pitch (up), in radians, as x y z w. Forward is -z.
