@@ -43,7 +43,8 @@ No PSVR. No PS Camera. A smooth camera behind Astro, like in a modern 3D platfor
    /data/GoldHEN/plugins/astro-novr.prx
    ```
 
-4. Start the game. A message with the logo says **AstroCouch Loaded!**
+4. Turn on plugins in GoldHEN's own settings on the PS4. If they are off, the game still asks for the headset.
+5. Start the game. A message with the logo says **AstroCouch Loaded!**
 
 To play in VR again, delete the second line, or put a `;` in front of it.
 
